@@ -221,3 +221,54 @@ RATTLE_LIGHT_HOME=$work/core-dist "$work/core-dist/bin/rattle-light-build" build
 assert 'build JSON reports success' grep -q '"ok":true' "$work/build.json"
 assert 'build JSON says unproved' grep -q '"proved":false' "$work/build.json"
 assert 'build JSON records engine' grep -q '"engine":"core"' "$work/build.json"
+
+# Watch mode requires a real compiler, because it must stay resident. Use the repository's built
+# light compiler when available; otherwise skip with a clear note rather than testing the fake.
+real_light=${RATTLE_LIGHT_TEST_LIGHT:-$root/rattle/bazel-bin/compiler/cli/rattle/rattle_light_core}
+real_stdlib=${RATTLE_LIGHT_TEST_STDLIB:-$work/stdlib}
+if [ -x "$real_light" ] && [ -f "$real_stdlib/std.rti" ]; then
+    watch_home=$work/watch-home
+    mkdir -p "$watch_home/bin" "$watch_home/lib/rattle-light/x86_64-linux"
+    cp "$root/light/bin/rattle-light" "$work/core-dist/bin/rattle-light-build" "$watch_home/bin/"
+    cp "$real_light" "$watch_home/bin/rattle-light-core"
+    cp "$real_stdlib/"* "$watch_home/lib/rattle-light/x86_64-linux/"
+    cp "$work/core-dist/ENGINE" "$work/core-dist/VERSION" "$watch_home/"
+    RATTLE_LIGHT_HOME=$watch_home RATTLE_LIGHT_LIB=$real_stdlib timeout -s INT 3 \
+        "$watch_home/bin/rattle-light-build" watch \
+        --output "$work/watched-app" "$here/fixtures/hello.rt" > "$work/watch-out" 2> "$work/watch-err" || watch_status=$?
+    assert 'watch builds executable' test -x "$work/watched-app"
+    assert 'watch reports a successful build' grep -q '^ok' "$work/watch-out"
+else
+    printf 'ok %d - watch skipped (no real light compiler or stdlib)\n' "$((pass + 1))"
+    pass=$((pass + 1))
+fi
+
+# Update path: checksum-verified component reinstall into an installed prefix.
+rm -rf "$work/update-prefix"
+mkdir -p "$work/update-prefix"
+cp -a "$work/core-dist/." "$work/update-prefix/"
+cp "$work_components/components.tsv" "$work/update-prefix/components.tsv"
+RATTLE_LIGHT_HOME=$work/update-prefix "$work/update-prefix/bin/rattle-light" update \
+    --base-url "file://$work_components" > "$work/update-out" 2> "$work/update-err"
+assert 'update reinstalls default components' grep -q 'updated ' "$work/update-out"
+assert 'update records components' grep -q 'stdlib-dev' "$work/update-prefix/.components"
+
+# Release archives: deterministic, checksummed, and containing provenance/SBOM.
+rm -rf "$work/release-a" "$work/release-b"
+"$root/light/scripts/release.sh" --dist "$work/core-dist" --output "$work/release-a" \
+    --version 0.0.0-test --source-commit 0123456789abcdef > "$work/release-a.log" 2> "$work/release-a.err"
+"$root/light/scripts/release.sh" --dist "$work/core-dist" --output "$work/release-b" \
+    --version 0.0.0-test --source-commit 0123456789abcdef > "$work/release-b.log" 2> "$work/release-b.err"
+assert 'release emits checksums' test -f "$work/release-a/SHA256SUMS"
+assert 'release emits SBOM' grep -q 'CycloneDX' "$work/release-a/sbom.cdx.json"
+assert 'release records compiler identity' grep -q '03aff1c1eb7e3003' "$work/release-a/release-manifest.json"
+assert 'release is deterministic' diff -r "$work/release-a" "$work/release-b" > /dev/null
+(
+    cd "$work/release-a" && sha256sum -c SHA256SUMS > /dev/null 2>&1
+)
+assert 'release checksums verify' test $? -eq 0
+
+printf '
+%d passed, %d failed
+' "$pass" "$fail"
+[ "$fail" -eq 0 ]
