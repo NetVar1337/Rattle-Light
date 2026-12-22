@@ -1,0 +1,150 @@
+name: Rattle-Light release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version, for example 0.1.0
+        required: true
+      source_commit:
+        description: Rattle source commit to record
+        required: true
+      compiler_url:
+        description: URL of a full compiler archive/build artifact
+        required: false
+        default: ''
+      light_core_url:
+        description: URL of the lightweight compiler artifact
+        required: false
+        default: ''
+      stdlib_url:
+        description: URL of the stdlib artifacts archive
+        required: false
+        default: ''
+      draft:
+        description: Create a draft release
+        type: boolean
+        default: true
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            version='${{ inputs.version }}'
+          else
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Download toolchain artifacts
+        env:
+          COMPILER_URL: ${{ inputs.compiler_url }}
+          LIGHT_URL: ${{ inputs.light_core_url }}
+          STDLIB_URL: ${{ inputs.stdlib_url }}
+        run: |
+          set -euo pipefail
+          mkdir -p toolchain/stdlib
+          fetch() {
+            url=$1
+            dest=$2
+            case "$url" in
+              '') return 1 ;;
+              http://*|https://*) curl -fL --proto '=https' --tlsv1.2 -o "$dest" "$url" ;;
+              *) cp "$url" "$dest" ;;
+            esac
+          }
+          if [ -n "$COMPILER_URL" ]; then fetch "$COMPILER_URL" toolchain/rattle; fi
+          if [ -n "$LIGHT_URL" ]; then fetch "$LIGHT_URL" toolchain/rattle-light-core; fi
+          if [ -n "$STDLIB_URL" ]; then
+            fetch "$STDLIB_URL" toolchain/stdlib.tar.gz
+            tar -xzf toolchain/stdlib.tar.gz -C toolchain/stdlib
+          fi
+          chmod +x toolchain/rattle toolchain/rattle-light-core 2>/dev/null || true
+
+      - name: Verify toolchain is present
+        run: |
+          set -e
+          [ -x toolchain/rattle ]
+          [ -x toolchain/rattle-light-core ]
+          [ -f toolchain/stdlib/core.rti ]
+
+      - name: Build package
+        run: |
+          light/scripts/package.sh \
+            --compiler toolchain/rattle \
+            --light-core toolchain/rattle-light-core \
+            --library toolchain/stdlib \
+            --output dist \
+            --version '${{ steps.version.outputs.value }}' \
+            --source-commit '${{ inputs.source_commit }}'
+
+      - name: Build release artifacts
+        run: |
+          light/scripts/release.sh \
+            --dist dist \
+            --output release \
+            --version '${{ steps.version.outputs.value }}' \
+            --source-commit '${{ inputs.source_commit }}' \
+            --include-full \
+            --base-url "https://github.com/${{ github.repository }}/releases/download/v${{ steps.version.outputs.value }}"
+
+      - name: Verify checksums
+        working-directory: release
+        run: sha256sum -c SHA256SUMS
+
+      - name: Verify archives are deterministic across two runs
+        run: |
+          light/scripts/release.sh \
+            --dist dist \
+            --output release-second \
+            --version '${{ steps.version.outputs.value }}' \
+            --source-commit '${{ inputs.source_commit }}' \
+            --include-full
+          diff -r release release-second
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rattle-light-${{ steps.version.outputs.value }}
+          path: release
+          retention-days: 14
+
+      - name: Create GitHub release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ '${{ inputs.draft }}' = 'true' ]; then args+=(--draft); fi
+          gh release create "v${{ steps.version.outputs.value }}" \
+            --title "Rattle-Light v${{ steps.version.outputs.value }}" \
+            --notes-file release/RELEASE_NOTES.md \
+            "${args[@]}" \
+            release/*.tar.gz release/*.tar.zst release/components/* release/SHA256SUMS release/release-manifest.json
+
+      - name: Attest release artifacts
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release/*.tar.gz
+            release/*.tar.zst
+            release/components/*.tar.gz
+            release/SHA256SUMS

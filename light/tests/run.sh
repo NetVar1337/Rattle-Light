@@ -211,3 +211,13 @@ assert 'component default excludes O3 objects' test ! -e "$work/installed/lib/ra
     --prefix "$work/installed" \
     --components stdlib-o3 > "$work/install-o3-out" 2> "$work/install-o3-err"
 assert 'on-demand O3 component installs' test -f "$work/installed/lib/rattle-light/x86_64-linux/core.rtb"
+
+# JSON diagnostics.
+RATTLE_LIGHT_HOME=$work/core-dist "$work/core-dist/bin/rattle-light-build" doctor --json > "$work/doctor.json" 2> "$work/doctor-json.err"
+assert 'doctor JSON reports ok' grep -q '"ok":true' "$work/doctor.json"
+assert 'doctor JSON lists checks' grep -q '"checks":\[' "$work/doctor.json"
+RATTLE_LIGHT_HOME=$work/core-dist "$work/core-dist/bin/rattle-light-build" build --json \
+    --output "$work/json-app" "$here/fixtures/hello.rt" > "$work/build.json" 2> "$work/build-json.err"
+assert 'build JSON reports success' grep -q '"ok":true' "$work/build.json"
+assert 'build JSON says unproved' grep -q '"proved":false' "$work/build.json"
+assert 'build JSON records engine' grep -q '"engine":"core"' "$work/build.json"

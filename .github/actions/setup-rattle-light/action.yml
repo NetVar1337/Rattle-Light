@@ -1,0 +1,88 @@
+name: Setup Rattle-Light
+description: Install a checksum-verified Rattle-Light toolchain from a GitHub release
+
+inputs:
+  version:
+    description: Release version without the leading v, or latest
+    required: false
+    default: latest
+  components:
+    description: Comma-separated components to install
+    required: false
+    default: ''
+  prefix:
+    description: Installation directory
+    required: false
+    default: ${{ runner.temp }}/rattle-light
+  repository:
+    description: Repository that publishes the release
+    required: false
+    default: NetVar1337/Rattle-Light
+
+outputs:
+  prefix:
+    description: Installation directory
+    value: ${{ steps.install.outputs.prefix }}
+  rattle-light:
+    description: Path to the rattle-light launcher
+    value: ${{ steps.install.outputs.prefix }}/bin/rattle-light
+  rattle-light-core:
+    description: Path to the lightweight compiler, if installed
+    value: ${{ steps.install.outputs.prefix }}/bin/rattle-light-core
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve release
+      id: release
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPOSITORY: ${{ inputs.repository }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        if [ "$VERSION" = latest ]; then
+          VERSION=$(gh release view --repo "$REPOSITORY" --json tagName -q .tagName)
+        else
+          case "$VERSION" in v*) ;; *) VERSION="v$VERSION" ;; esac
+        fi
+        echo "tag=$VERSION" >> "$GITHUB_OUTPUT"
+        mkdir -p "$RUNNER_TEMP/rattle-light-release"
+        gh release download "$VERSION" --repo "$REPOSITORY" \
+          --pattern 'components.tsv' --pattern 'SHA256SUMS' \
+          --dir "$RUNNER_TEMP/rattle-light-release"
+
+    - name: Download installer
+      shell: bash
+      env:
+        REPOSITORY: ${{ inputs.repository }}
+        TAG: ${{ steps.release.outputs.tag }}
+      run: |
+        set -euo pipefail
+        curl -fsSL --proto '=https' --tlsv1.2 \
+          -o "$RUNNER_TEMP/rattle-light-install.sh" \
+          "https://raw.githubusercontent.com/$REPOSITORY/$TAG/light/scripts/install.sh"
+        chmod +x "$RUNNER_TEMP/rattle-light-install.sh"
+
+    - name: Install components
+      id: install
+      shell: bash
+      env:
+        PREFIX: ${{ inputs.prefix }}
+        COMPONENTS: ${{ inputs.components }}
+      run: |
+        set -euo pipefail
+        args=(
+          --manifest "$RUNNER_TEMP/rattle-light-release/components.tsv"
+          --prefix "$PREFIX"
+          --base-url "https://github.com/${{ inputs.repository }}/releases/download/${{ steps.release.outputs.tag }}"
+        )
+        if [ -n "$COMPONENTS" ]; then args+=(--components "$COMPONENTS"); fi
+        "$RUNNER_TEMP/rattle-light-install.sh" "${args[@]}"
+        echo "prefix=$PREFIX" >> "$GITHUB_OUTPUT"
+        "$PREFIX/bin/rattle-light" doctor
+
+    - name: Add to PATH
+      shell: bash
+      run: echo "${{ steps.install.outputs.prefix }}/bin" >> "$GITHUB_PATH"

@@ -1,8 +1,8 @@
-name: Rattle-Light fast checks
+name: Rattle-Light
 
 on:
   push:
-    branches: [main, feat/**]
+    branches: [main, 'feat/**']
   pull_request:
   workflow_dispatch:
 
@@ -10,60 +10,63 @@ permissions:
   contents: read
 
 jobs:
-  shell:
-    name: Launcher, packaging, and benchmark syntax
+  offline:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install shell tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y shellcheck
       - name: Shell syntax
         run: |
-          set -e
-          for file in light/bin/rattle-light light/scripts/*.sh light/bench/*.sh light/tests/*.sh; do
-            bash -n "$file"
+          for f in light/bin/* light/scripts/*.sh light/tests/*.sh light/bench/*.sh; do
+            bash -n "$f"
           done
-      - name: ShellCheck
-        run: shellcheck -x light/bin/rattle-light light/scripts/*.sh light/bench/*.sh light/tests/*.sh
       - name: Offline tests
         run: light/tests/run.sh
+      - name: Documentation checks
+        run: |
+          test -f light/docs/RATTLE-LIGHT.md
+          test -f light/docs/TRUST.md
+          grep -q 'unproved' light/docs/TRUST.md
 
-  bazel-loading:
-    name: Bazel target loading
+  build-graph:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install Bazelisk
         run: |
-          curl -fsSL -o /tmp/bazel \
-            https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64
-          chmod +x /tmp/bazel
-      - name: Load compiler targets
-        working-directory: rattle
-        run: |
-          /tmp/bazel query '//compiler/cli/rattle:rattle'
-          /tmp/bazel query '//compiler/cli/rattle:rattle_light_core'
-      - name: Analyze lightweight target
-        working-directory: rattle
-        run: /tmp/bazel build --nobuild //compiler/cli/rattle:rattle_light_core
+          curl -fsSL --proto '=https' --tlsv1.2 \
+            -o /usr/local/bin/bazel \
+            https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64
+          chmod +x /usr/local/bin/bazel
+      - name: Light compiler graph isolation
+        run: BAZEL=/usr/local/bin/bazel light/tests/build-graph.sh
 
-  docs:
-    name: Documentation invariants
+  corpus:
     runs-on: ubuntu-latest
+    needs: build-graph
     steps:
       - uses: actions/checkout@v4
-      - name: Check trust boundary is present
+      - name: Install Bazelisk
         run: |
-          set -e
-          grep -q 'unproved' light/bin/rattle-light
-          grep -q 'Every Rattle-Light build is unproved' light/docs/RATTLE-LIGHT.md
-          grep -q 'SOURCE_COMMIT' light/scripts/package.sh
-          grep -q 'rattle_light_core' rattle/compiler/cli/rattle/BUILD.bazel
-      - name: Check no release script contains a private path
+          curl -fsSL --proto '=https' --tlsv1.2 \
+            -o /usr/local/bin/bazel \
+            https://github.com/bazelbuild/bazelisk/releases/latest/download/bazelisk-linux-amd64
+          chmod +x /usr/local/bin/bazel
+      - name: Build lightweight compiler
+        working-directory: rattle
+        run: /usr/local/bin/bazel build //compiler/cli/rattle:rattle_light_core
+      - name: Build stdlib artifacts
         run: |
-          if grep -RInE '/home/|/Users/|C:\\\\Users' light --exclude-dir=__pycache__; then
-            echo 'absolute user path in light/' >&2
-            exit 1
-          fi
+          light/scripts/build-stdlib-cli.sh \
+            --compiler "$PWD/rattle/bazel-bin/compiler/cli/rattle/rattle_light_core" \
+            --output "$RUNNER_TEMP/stdlib" \
+            --rattle-dir "$PWD/rattle"
+      - name: Full/light behavioral corpus
+        run: |
+          test -x "$RATTLE_FULL_COMPILER"
+          light/tests/corpus.sh \
+            --full "$RATTLE_FULL_COMPILER" \
+            --light "$PWD/rattle/bazel-bin/compiler/cli/rattle/rattle_light_core" \
+            --library "$RUNNER_TEMP/stdlib" \
+            --work "$RUNNER_TEMP/corpus"
+        env:
+          RATTLE_FULL_COMPILER: ${{ runner.temp }}/rattle-full

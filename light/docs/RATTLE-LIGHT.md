@@ -58,8 +58,13 @@ rattle-light build examples/hello/src/main.rt -o hello
 ```sh
 rattle-light build [OPTION]... SOURCE
 rattle-light run [OPTION]... SOURCE [-- PROGRAM_ARGUMENT...]
-rattle-light doctor
+rattle-light doctor [--json]
 rattle-light version
+rattle-light init [DIRECTORY]
+rattle-light watch [OPTION]... SOURCE
+rattle-light component list|path|install [OPTION]...
+rattle-light full [ARGUMENT]...
+rattle-light test|prove [ARGUMENT]...
 ```
 
 Build options:
@@ -74,15 +79,49 @@ Build options:
 | `--threads N` | Compiler worker count. |
 | `--target TARGET` | Artifact target. Currently only `x86_64-linux`. |
 | `--engine full|core` | Select the compiler engine when both are installed. |
+| `--json` | Emit a machine-readable result with `ok`, output, crate, engine, and `proved: false`. |
 | `--print-command` | Print the compiler command without running it. |
 
-The default engine is `full` while the lightweight engine matures. In a distribution that contains `rattle-light-core`, select it explicitly:
+The default engine is `core` whenever the distribution contains `rattle-light-core`. Select `full` explicitly when needed:
 
 ```sh
-rattle-light build --engine core app.rt -o app
+rattle-light build --engine full app.rt -o app
 ```
 
+The full compiler remains available through `rattle-light full`, `rattle-light test`, and `rattle-light prove`. Core-only distributions do not contain a full compiler.
+
 The launcher writes the executable beside its destination and installs it atomically, so a failed build does not leave a partial executable.
+
+## Components
+
+A distribution can be installed as components instead of one archive:
+
+- `launcher`: launcher, documentation, manifests, and trust metadata.
+- `compiler-light`: the lightweight compiler.
+- `stdlib-dev`: interfaces, exports, and dev objects needed for normal builds.
+- `stdlib-o3`: O3 bodies installed on demand for `--release`.
+- `stdlib-baseline`: baseline objects installed on demand for `--baseline`.
+- `compiler-full`: optional full compiler for proof tooling.
+
+The default install is `launcher`, `compiler-light`, and `stdlib-dev`. `components.sh` writes a deterministic `components.json` and `components.tsv`; `install.sh` verifies SHA-256 before extraction and rejects path traversal, links, and special files.
+
+```sh
+# Default install.
+./install.sh --manifest components.tsv --prefix ~/.local/rattle-light
+
+# Add O3 objects later.
+~/.local/rattle-light/bin/rattle-light component install --components stdlib-o3
+```
+
+The component manifest records the download URL for each archive. `rattle-light component install` uses `$RATTLE_LIGHT_BASE_URL` or the recorded URL, verifies the checksum, and installs into the current prefix.
+
+## Project commands
+
+`rattle-light init` creates a minimal `src/main.rt` and `rattle-light.json`.
+
+`rattle-light build --json` prints one JSON result. `rattle-light doctor --json` reports machine-readable checks and the selected engine. Both preserve the same unproved status as text output.
+
+`rattle-light watch` invokes the compiler's own `--watch` mode. It is a long-lived process that reparses the source and patches the executable on changes; use Ctrl-C to stop.
 
 ## Measured sizes
 

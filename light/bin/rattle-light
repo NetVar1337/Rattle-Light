@@ -34,6 +34,9 @@ Build options:
       --target TARGET     artifact target (default: x86_64-linux)
       --engine ENGINE     compiler engine: full or core (default: package ENGINE or full)
       --print-command     print the compiler invocation without running it
+      --json              print a machine-readable build result
+      --profile FILE      O3 profile from a previous measured run
+      --watch             rebuild when the source changes
   -h, --help              show this help
 
 Environment:
@@ -168,6 +171,9 @@ build() {
     local use_std=yes
     local threads=
     local print_command=no
+    local json=no
+    local watch=no
+    local profile=
 
     while [ $# -gt 0 ]; do
         case $1 in
@@ -218,6 +224,19 @@ build() {
             --print-command)
                 print_command=yes
                 shift
+                ;;
+            --json)
+                json=yes
+                shift
+                ;;
+            --watch)
+                watch=yes
+                shift
+                ;;
+            --profile)
+                [ $# -ge 2 ] || die "$1 needs a file"
+                profile=$2
+                shift 2
                 ;;
             --)
                 shift
@@ -271,6 +290,10 @@ build() {
     if [ -n "$threads" ]; then
         args+=(--threads "$threads")
     fi
+    if [ -n "$profile" ]; then
+        [ -f "$profile" ] || die "profile not found: $profile"
+        args+=(--profile "$profile")
+    fi
     args+=("${level[@]}")
     if [ "$use_std" = yes ]; then
         args+=(--library-crates core,os,access,heap,global,alloc,std)
@@ -292,6 +315,11 @@ build() {
     fi
 
     check_cpu
+    if [ "$watch" = yes ]; then
+        [ "$json" = no ] || die "--watch does not take --json"
+        args+=(--watch)
+        exec "${args[@]}"
+    fi
     # The compiler refuses to overwrite a file it did not write. Build beside the destination,
     # then atomically install the completed executable.
     local destination_dir temp
@@ -309,10 +337,58 @@ build() {
     [ -f "$temp" ] || { rm -f "$temp"; die "compiler reported success but wrote no executable"; }
     chmod 755 "$temp"
     mv -f "$temp" "$output" || { rm -f "$temp"; die "cannot install executable at $output"; }
-    note "built $output (unproved)"
+    if [ "$json" = yes ]; then
+        printf '{"ok":true,"output":"%s","crate":"%s","engine":"%s","proved":false,"warnings":["unproved"]}\n' \
+            "$output" "$crate_name" "$engine"
+    else
+        note "built $output (unproved)"
+    fi
+}
+
+doctor_json() {
+    local failed=0
+    local compiler libdir checks=()
+    compiler=$(compiler_path)
+    libdir=$(lib_dir)
+    check_json() {
+        local ok=$1 name=$2 detail=$3
+        checks+=("{\"name\":\"$name\",\"ok\":$ok,\"detail\":\"$detail\"}")
+        [ "$ok" = true ] || failed=1
+    }
+    [ "$(uname -s)" = Linux ] && check_json true OS Linux || check_json false OS "$(uname -s)"
+    case $(uname -m) in
+        x86_64|amd64) check_json true architecture "$(uname -m)" ;;
+        *) check_json false architecture "$(uname -m)" ;;
+    esac
+    if [ -r /proc/cpuinfo ] && grep -qm1 '\bavx2\b' /proc/cpuinfo; then
+        check_json true AVX2 yes
+    else
+        check_json false AVX2 missing
+    fi
+    [ -x "$compiler" ] && check_json true compiler "$compiler" || check_json false compiler "$compiler"
+    [ -d "$libdir" ] && check_json true library "$libdir" || check_json false library "$libdir"
+    local crate artifact
+    for crate in core os access heap global alloc std; do
+        for artifact in rti rtc; do
+            if [ -f "$libdir/$crate.$artifact" ]; then
+                check_json true "artifact-$crate.$artifact" present
+            else
+                check_json false "artifact-$crate.$artifact" missing
+            fi
+        done
+    done
+    local joined
+    joined=$(IFS=,; printf '%s' "${checks[*]}")
+    printf '{"ok":%s,"version":"%s","target":"%s","engine":"%s","checks":[%s]}\n' \
+        "$([ $failed -eq 0 ] && printf true || printf false)" "$VERSION" "$target" "$engine" "$joined"
+    return "$failed"
 }
 
 doctor() {
+    if [ "${1:-}" = --json ]; then
+        doctor_json
+        return
+    fi
     local failed=0
     printf 'Rattle-Light %s\n' "$VERSION"
     printf '  home:   %s\n' "$home"
@@ -376,31 +452,9 @@ case ${1:-} in
         ;;
     watch)
         shift
-        watch_args=()
-        while [ $# -gt 0 ]; do
-            case $1 in
-                --) shift; watch_args+=("$@"); break ;;
-                *) watch_args+=("$1"); shift ;;
-            esac
-        done
-        # Reuse the compiler's own --watch mode. Unlike `run`, this is a long-lived process and
-        # patches its executable, so it must not use the launcher's temp-output wrapper.
-        need_engine_for_watch() {
-            check_artifacts
-            compiler=$(compiler_path)
-            libdir=$(lib_dir)
-        }
-        need_engine_for_watch
-        args=("$compiler" build --unproved --watch --crate-name watch_app --output "${TMPDIR:-/tmp}/rattle-light-watch")
-        if [ "$use_std" = yes ]; then
-            args+=(--library-crates core,os,access,heap,global,alloc,std)
-            for crate in core os access heap global alloc std; do
-                args+=("$crate=$libdir/$crate.rti")
-            done
-        else
-            args+=(--library-crates core "core=$libdir/core.rti")
-        fi
-        exec "${args[@]}" "${watch_args[@]}"
+        # Reuse build's argument validation, mapping, and engine setup; the compiler then stays
+        # resident and patches its executable on changes.
+        build --watch "$@"
         ;;
     run)
         shift
@@ -424,8 +478,12 @@ case ${1:-} in
         ;;
     doctor)
         shift
-        [ $# -eq 0 ] || die "doctor takes no arguments"
-        doctor
+        if [ "${1:-}" = --json ]; then
+            doctor_json
+        else
+            [ $# -eq 0 ] || die "doctor takes no arguments"
+            doctor
+        fi
         ;;
     version|--version)
         printf 'rattle-light %s\n' "$VERSION"

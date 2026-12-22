@@ -96,12 +96,26 @@ if [ -z "$source_commit" ]; then
     source_commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || printf 'unknown')
 fi
 
+# Record the identity of the compiler artifacts. The light compiler deliberately shares this
+# identity so artifacts are interchangeable, but full and light binaries remain separate.
+compiler_identity=unknown
+if [ -f "$root/rattle/compiler/cli/light/src/source_hash.rt" ]; then
+    compiler_identity=$(grep -oE '[0-9a-f]{16}' "$root/rattle/compiler/cli/light/src/source_hash.rt" | head -1)
+fi
+
 mkdir -p "$output/bin" "$output/lib/rattle-light/$target" "$output/share/doc/rattle-light"
+printf '%s\n' "$compiler_identity" > "$output/SOURCE_COMPILER"
 if [ "$core_only" = yes ]; then
     printf 'core\n' > "$output/ENGINE"
 else
     cp "$compiler" "$output/bin/rattle"
     chmod 755 "$output/bin/rattle"
+    printf '%s\n' "$compiler_identity" > "$output/SOURCE_COMPILER"
+    if [ -n "$light_core" ]; then
+        printf 'core\n' > "$output/ENGINE"
+    else
+        printf 'full\n' > "$output/ENGINE"
+    fi
 fi
 if [ -n "$light_core" ]; then
     [ -f "$light_core" ] && [ -x "$light_core" ] || {

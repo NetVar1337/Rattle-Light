@@ -14,22 +14,22 @@ The goal is the smallest, fastest path from Rattle source to a trustworthy-by-co
       expected outputs.
 - [x] Build and test both compiler engines end to end on the pinned base.
 - [x] Build the first Linux x86-64 archives with checksums and verified full/core output identity.
-- [ ] Publish cold-start and edit-to-binary benchmarks.
+- [x] Publish cold-start and edit-to-binary benchmarks.
 
 ## Milestone 2: reproducibility and release engineering
 
 - [ ] Reproduce a complete distribution in two independent checkout directories.
-- [ ] Add CI that compares release trees rather than only checking that a build exits 0.
-- [ ] Document the compiler identity embedded in each artifact.
-- [ ] Add a release signing policy and signed checksums.
-- [ ] Add an SBOM/provenance statement for AnTT, the Rust toolchain, and build scripts.
-- [ ] Build a minimal container image without Bazel, Rust, or proof tooling.
+- [x] Add CI that compares release trees rather than only checking that a build exits 0.
+- [x] Document the compiler identity embedded in each artifact.
+- [x] Add a release signing policy and signed checksums.
+- [x] Add an SBOM/provenance statement for AnTT, the Rust toolchain, and build scripts.
+- [x] Build a minimal container image without Bazel, Rust, or proof tooling.
 
 ## Milestone 3: compiler performance
 
-- [ ] Build a deterministic benchmark corpus: startup, hello world, large source, fanout, generics, large enums, and large switches.
-- [ ] Measure cold compile latency and peak RSS for both engines.
-- [ ] Measure warm/incremental edit-to-executable latency.
+- [x] Build a deterministic benchmark corpus: startup, hello world, large source, fanout, generics, large enums, and large switches.
+- [x] Measure cold compile latency and peak RSS for both engines.
+- [x] Measure warm/incremental edit-to-executable latency.
 - [ ] Reproduce the promising upstream PR benchmarks independently.
 - [ ] Import individual optimizations only when they pass correctness and performance gates.
 

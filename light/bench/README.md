@@ -39,6 +39,39 @@ Generated sources are deterministic. Their content is written under `bench-resul
 
 For authoritative comparisons with the full compiler, run both engines on the same prebuilt library and include the full `rattle --help`/version identity in the report.
 
+## Tuning and regression gates
+
+`light/bench/tune.sh` records startup latency, thread scaling, and an O3 profile comparison when a
+profile file is supplied:
+
+```sh
+light/bench/tune.sh --rattle-light dist/bin/rattle-light --library dist/lib/rattle-light/x86_64-linux \
+    --output tuning --thread-list 1,2,4,8 --runs 9 --profile profile.txt
+```
+
+The compiler's `--profile` flag is passed only for O3 builds. Profiles are advisory: they guide
+optimization choices and never affect proofs.
+
+`light/bench/gate.sh` compares two result files and fails when a median wall time or peak RSS grows
+beyond the configured percentage. It is a measurement gate, not a correctness gate.
+
+## Published measurements
+
+Point-in-time measurements from this repository, not universal performance claims. Host: Linux
+x86-64 AVX2, warm cache. Full = the full Rattle compiler with the prebuilt stdlib; light = the
+lightweight compiler with the same stdlib and output shape.
+
+| Workload | Full median (ms) | Light median (ms) | Notes |
+|---|---:|---:|---|
+| hello | 65 | 67 | startup-dominated |
+| large | 133 | 148 | 20,001-line function |
+| fanout | 72 | 78 | 512 modules |
+| enum | 74 | 69 | 2,048 variants |
+| fib | 68 | 69 | recursive code generation |
+
+The lightweight engine is not consistently faster. It is smaller and avoids the proof graph; the
+compiler code generation is otherwise the same. Treat benchmark deltas as workload-specific.
+
 ## Current status
 
 No performance claim is made in this repository until the harness has produced and published a complete result set for the exact distributed artifacts. A PR that changes compiler performance must add its result file, or a link to it, with the raw samples.

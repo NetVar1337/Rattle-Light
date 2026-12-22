@@ -40,7 +40,7 @@ while [ $# -gt 0 ]; do
     case $1 in
         --dist) dist=${2:?}; shift 2 ;;
         --output) output=${2:?}; shift 2 ;;
-        --base-url) base_url=${2:?}; shift 2 ;;
+        --base-url) base_url=${2-}; shift 2 ;;
         --include-full) include_full=yes; shift ;;
         --zstd) want_zstd=yes; shift ;;
         -h|--help) usage; exit 0 ;;
@@ -62,7 +62,7 @@ write_archive() {
         cd "$stage"
         find . -mindepth 1 | LC_ALL=C sort | tar \
             --no-recursion --format=ustar --owner=0 --group=0 --numeric-owner \
-            --mtime='UTC 1970-01-01' --hard-dereference -cf - -T - | gzip -n -9 > "$archive"
+            --mtime='UTC 1970-01-01' --hard-dereference -cf - -T - | gzip -n -1 > "$archive"
     )
     if [ "$want_zstd" = yes ] && command -v zstd >/dev/null 2>&1; then
         (
@@ -70,7 +70,7 @@ write_archive() {
             find . -mindepth 1 | LC_ALL=C sort | tar \
                 --no-recursion --format=ustar --owner=0 --group=0 --numeric-owner \
                 --mtime='UTC 1970-01-01' --hard-dereference -cf - -T - | \
-                zstd -q -19 --no-progress -o "${archive%.tar.gz}.tar.zst"
+                zstd -q -3 --no-progress -o "${archive%.tar.gz}.tar.zst"
         )
     fi
 }
@@ -171,5 +171,5 @@ JSON
 done
 printf '\n  ]\n}\n' >> "$json"
 
-printf 'components written to %s\n' "$output"
 cat "$tsv"
+printf 'components written'
