@@ -18,7 +18,7 @@ The goal is the smallest, fastest path from Rattle source to a trustworthy-by-co
 
 ## Milestone 2: reproducibility and release engineering
 
-- [ ] Reproduce a complete distribution in two independent checkout directories.
+- [x] Reproduce a complete distribution in two independent checkout directories.
 - [x] Add CI that compares release trees rather than only checking that a build exits 0.
 - [x] Document the compiler identity embedded in each artifact.
 - [x] Add a release signing policy and signed checksums.
@@ -46,7 +46,7 @@ Candidates, not yet adopted claims:
 
 ## Milestone 4: platforms
 
-- [ ] Linux x86-64 AVX2 release, support matrix, and CI.
+- [x] Linux x86-64 AVX2 release, support matrix, and CI.
 - [ ] Linux ARM64 artifacts, only when a usable backend or trusted external compiler path exists.
 - [ ] macOS ARM64 artifacts, after evaluating the community ports and their proof boundaries.
 - [ ] x86-64-v2/baseline CPU compatibility, if there is demand and a correct runtime/backend path.
