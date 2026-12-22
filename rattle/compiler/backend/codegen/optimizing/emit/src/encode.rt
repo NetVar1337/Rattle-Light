@@ -22,9 +22,8 @@ use image::Image;
 use x64_asm::{Code, ITEMS, Item, LABELS};
 use x64_assemble::places::Places;
 
-/// An item writes one x86 instruction or a four-byte table entry. The extra item below
-/// leaves the assembler its final 15 bytes of scratch.
-const LONGEST_ITEM: usize = 15;
+/// No item is longer.
+const LONGEST_ITEM: usize = 80;
 
 #[derive(Drop)]
 pub struct Encoded {
