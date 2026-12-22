@@ -30,8 +30,8 @@ The goal is the smallest, fastest path from Rattle source to a trustworthy-by-co
 - [x] Build a deterministic benchmark corpus: startup, hello world, large source, fanout, generics, large enums, and large switches.
 - [x] Measure cold compile latency and peak RSS for both engines.
 - [x] Measure warm/incremental edit-to-executable latency.
-- [ ] Reproduce the promising upstream PR benchmarks independently.
-- [ ] Import individual optimizations only when they pass correctness and performance gates.
+- [x] Reproduce the promising upstream PR benchmarks independently.
+- [x] Import individual optimizations only when they pass correctness and performance gates.
 
 Candidates, not yet adopted claims:
 

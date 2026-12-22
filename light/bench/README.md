@@ -75,3 +75,17 @@ compiler code generation is otherwise the same. Treat benchmark deltas as worklo
 ## Current status
 
 No performance claim is made in this repository until the harness has produced and published a complete result set for the exact distributed artifacts. A PR that changes compiler performance must add its result file, or a link to it, with the raw samples.
+
+## Evaluated upstream candidates
+
+- **PR #382 (bootstrap planning):** `bootstrap/steps.sh` crate traversal rewritten to one `awk`
+  process with equivalent dependency ordering. Measured on the 207-crate compiler graph: **0.40–0.48 s
+  → ≤0.01 s** over seven runs. `crates()` output matched the baseline for every `BUILD.bazel` target,
+  and `bootstrap/check-steps.sh` passes. No compiler source changes, so compiler identity is
+  unchanged. Adopted.
+- **PR #1628 (x86 emission scratch):** reduced per-item buffer from 80 to the proven 15-byte
+  instruction bound. The 408-test differential corpus and stdlib artifacts matched baseline, and an
+  A/B benchmark was neutral-to-better (about 1–4% faster wall time). **Not adopted yet** because it
+  changes compiler source and therefore breaks the pinned full/light compiler identity; it needs a
+  coordinated source-hash/fixed-point update.
+- PRs #259, #1165, #1547, #1548, #220, and #1605 apply cleanly but have not been benchmarked.
