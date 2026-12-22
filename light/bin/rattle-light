@@ -374,6 +374,34 @@ case ${1:-} in
         shift
         build "$@"
         ;;
+    watch)
+        shift
+        watch_args=()
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --) shift; watch_args+=("$@"); break ;;
+                *) watch_args+=("$1"); shift ;;
+            esac
+        done
+        # Reuse the compiler's own --watch mode. Unlike `run`, this is a long-lived process and
+        # patches its executable, so it must not use the launcher's temp-output wrapper.
+        need_engine_for_watch() {
+            check_artifacts
+            compiler=$(compiler_path)
+            libdir=$(lib_dir)
+        }
+        need_engine_for_watch
+        args=("$compiler" build --unproved --watch --crate-name watch_app --output "${TMPDIR:-/tmp}/rattle-light-watch")
+        if [ "$use_std" = yes ]; then
+            args+=(--library-crates core,os,access,heap,global,alloc,std)
+            for crate in core os access heap global alloc std; do
+                args+=("$crate=$libdir/$crate.rti")
+            done
+        else
+            args+=(--library-crates core "core=$libdir/core.rti")
+        fi
+        exec "${args[@]}" "${watch_args[@]}"
+        ;;
     run)
         shift
         build_args=()

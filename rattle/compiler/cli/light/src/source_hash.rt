@@ -1,0 +1,7 @@
+// Copyright 2026 NetVar1337
+// SPDX-License-Identifier: Apache-2.0
+
+/// The lightweight compiler's identity. It equals the full compiler's source hash at the pinned
+/// source revision, so the two compilers accept each other's artifacts. The light build itself does
+/// not analyze or link AnTT, the prover, or the proof-only modules that the full identity names.
+pub const SOURCE_HASH: &[u8] = b"03aff1c1eb7e3003";

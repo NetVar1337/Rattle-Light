@@ -188,3 +188,26 @@ RATTLE_LIGHT_HOME=$work/core-dist "$work/core-dist/bin/rattle-light" build \
     --output "$work/core-dist-app" "$here/fixtures/hello.rt" > "$work/core-app-out" 2> "$work/core-app-err"
 assert 'core-only package defaults to core engine' test -x "$work/core-dist-app"
 assert 'core-only package warns unproved' grep -q 'unproved' "$work/core-app-err"
+
+# Component packaging/install: default set excludes O3/baseline, and can install them on demand.
+work_components="$work/components"
+"$root/light/scripts/components.sh" \
+    --dist "$work/core-dist" \
+    --output "$work_components" > "$work/components-out" 2> "$work/components-err"
+assert 'component manifest has defaults' grep -q $'^stdlib-o3\t' "$work_components/components.tsv"
+assert 'component archive has no duplicate entries' test "$(for archive in "$work_components"/*.tar.gz; do tar -tzf "$archive" | sort | uniq -d | wc -l; done | awk '{s+=$1} END {print s+0}')" -eq 0
+rm -rf "$work/installed"
+"$root/light/scripts/install.sh" \
+    --manifest "$work_components/components.tsv" \
+    --prefix "$work/installed" > "$work/install-out" 2> "$work/install-err"
+assert 'component install succeeds' test -x "$work/installed/bin/rattle-light"
+assert 'component install records engine' grep -qx 'core' "$work/installed/ENGINE"
+assert 'component install includes light compiler' test -x "$work/installed/bin/rattle-light-build"
+assert 'component install includes UX wrapper' test -x "$work/installed/bin/rattle-light"
+assert 'component install includes manifest' test -f "$work/installed/components.tsv"
+assert 'component default excludes O3 objects' test ! -e "$work/installed/lib/rattle-light/x86_64-linux/core.rtb"
+"$root/light/scripts/install.sh" \
+    --manifest "$work_components/components.tsv" \
+    --prefix "$work/installed" \
+    --components stdlib-o3 > "$work/install-o3-out" 2> "$work/install-o3-err"
+assert 'on-demand O3 component installs' test -f "$work/installed/lib/rattle-light/x86_64-linux/core.rtb"

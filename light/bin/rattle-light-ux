@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+# Copyright 2026 NetVar1337
+# SPDX-License-Identifier: Apache-2.0
+#
+# Rattle-Light's command-line UX. The verified build/run/doctor engine is ../bin/rattle-light-build
+# (or RATTLE_LIGHT_BUILD_ENGINE). This wrapper adds project and component commands without changing
+# the compiler invocation path.
+
+set -uo pipefail
+
+VERSION=0.1.0-dev
+PROGRAM=${0##*/}
+
+self=$0
+while [ -L "$self" ]; do
+    link=$(readlink "$self") || break
+    case $link in
+        /*) self=$link ;;
+        *) self=$(dirname "$self")/$link ;;
+    esac
+done
+script_dir=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd -P)
+home=${RATTLE_LIGHT_HOME:-$(CDPATH= cd -- "$script_dir/.." && pwd -P)}
+engine_bin=${RATTLE_LIGHT_BUILD_ENGINE:-$script_dir/rattle-light-build}
+[ -f "$home/VERSION" ] && VERSION=$(cat "$home/VERSION")
+
+usage() {
+    cat <<'EOF'
+Rattle-Light — fast, lightweight Rattle compilation (no proofs)
+
+Usage:
+  rattle-light build [OPTION]... SOURCE
+  rattle-light run [OPTION]... SOURCE [-- PROGRAM_ARGUMENT...]
+  rattle-light watch [OPTION]... SOURCE
+  rattle-light init [DIRECTORY]
+  rattle-light doctor [--json]
+  rattle-light component list|path|install [OPTION]...
+  rattle-light full [ARGUMENT]...
+  rattle-light test|prove [ARGUMENT]...
+  rattle-light version
+  rattle-light help
+
+Build options:
+  -o, --output FILE       output executable (default: source name without .rt/.rs)
+      --crate-name NAME   crate name (default: output file name)
+      --release, -O3      optimize the program's own code
+      --baseline          use the baseline code generator
+      --no-std            link only core
+      --threads N         compiler worker threads
+      --target TARGET     artifact target (default: x86_64-linux)
+      --engine ENGINE     compiler engine: full or core
+      --print-command     print the compiler invocation
+      --json              print a machine-readable build result
+  -h, --help              show this help
+
+Component options:
+  --manifest FILE         component manifest (default: $RATTLE_LIGHT_HOME/components.tsv)
+  --components LIST       comma-separated component names for install
+  --base-url URL          download base URL
+  --prefix DIR            install prefix
+
+Every build is unproved. It checks no contracts, proofs, or verdicts.
+EOF
+}
+
+die() {
+    printf '%s: error: %s\n' "$PROGRAM" "$*" >&2
+    exit 1
+}
+
+need_engine() {
+    [ -f "$engine_bin" ] && [ -x "$engine_bin" ] || die "build engine not found: $engine_bin"
+}
+
+json_escape() {
+    local text=$1
+    text=${text//\/\\}
+    text=${text//\"/\\\"}
+    text=${text//$'\n'/\\n}
+    text=${text//$'\t'/\\t}
+    printf '%s' "$text"
+}
+
+component_manifest() {
+    if [ -n "${RATTLE_LIGHT_COMPONENTS:-}" ]; then
+        printf '%s\n' "$RATTLE_LIGHT_COMPONENTS"
+    else
+        printf '%s/components.tsv\n' "$home"
+    fi
+}
+
+installer_path() {
+    local candidate
+    for candidate in \
+        "$home/share/rattle-light/install.sh" \
+        "$home/install.sh" \
+        "$script_dir/../scripts/install.sh"
+    do
+        if [ -f "$candidate" ]; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+component_install() {
+    local manifest=
+    local prefix=$home
+    local components=
+    local base_url=${RATTLE_LIGHT_BASE_URL:-}
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --manifest) manifest=${2:?}; shift 2 ;;
+            --prefix) prefix=${2:?}; shift 2 ;;
+            --components) components=${2:?}; shift 2 ;;
+            --base-url) base_url=${2:?}; shift 2 ;;
+            *) die "unknown component install option: $1" ;;
+        esac
+    done
+    [ -n "$manifest" ] || manifest=$(component_manifest)
+    [ -f "$manifest" ] || die "component manifest not found: $manifest"
+    local installer
+    installer=$(installer_path) || die "installer not found"
+    local args=(--manifest "$manifest" --prefix "$prefix")
+    [ -z "$components" ] || args+=(--components "$components")
+    [ -z "$base_url" ] || args+=(--base-url "$base_url")
+    exec bash "$installer" "${args[@]}"
+}
+
+init_project() {
+    local dir=${1:-.}
+    mkdir -p "$dir/src"
+    if [ -e "$dir/src/main.rt" ] || [ -e "$dir/rattle-light.json" ]; then
+        die "project already exists in $dir"
+    fi
+    cat > "$dir/src/main.rt" <<'RS'
+#![dialect(Rust)]
+
+fn main() {
+    println!("hello from rattle-light");
+}
+RS
+    cat > "$dir/rattle-light.json" <<'JSON'
+{
+  "name": "my-rattle-project",
+  "version": "0.1.0",
+  "target": "x86_64-linux",
+  "engine": "core",
+  "entry": "src/main.rt",
+  "proofs": false
+}
+JSON
+    cat > "$dir/README.md" <<'MD'
+# My Rattle-Light project
+
+Build and run:
+
+```sh
+rattle-light build src/main.rt -o app
+./app
+```
+
+This project builds without proofs. Use full Rattle when you need a verdict.
+MD
+    printf 'initialized %s\n' "$dir"
+}
+
+watch() {
+    need_engine
+    local args=("$engine_bin" watch "$@")
+    exec "${args[@]}"
+}
+
+case ${1:-} in
+    build|run|doctor|version|--version)
+        need_engine
+        exec "$engine_bin" "$@"
+        ;;
+    watch)
+        shift
+        watch "$@"
+        ;;
+    init)
+        shift
+        init_project "${1:-.}"
+        ;;
+    component)
+        shift
+        action=${1:-}
+        case $action in
+            list)
+                manifest=$(component_manifest)
+                [ -f "$manifest" ] || die "component manifest not found: $manifest"
+                cat "$manifest"
+                ;;
+            path)
+                component_manifest
+                ;;
+            install)
+                shift
+                component_install "$@"
+                ;;
+            *)
+                die "component expects list, path, or install"
+                ;;
+        esac
+        ;;
+    full)
+        shift
+        [ -x "$home/bin/rattle" ] || die "full compiler is not installed"
+        exec "$home/bin/rattle" "$@"
+        ;;
+    test|prove)
+        command_name=$1
+        shift
+        [ -x "$home/bin/rattle" ] || die "$command_name needs the full compiler"
+        printf '%s: %s uses full Rattle and its proof tooling\n' "$PROGRAM" "$command_name" >&2
+        exec "$home/bin/rattle" "$@"
+        ;;
+    help|--help|-h|'')
+        usage
+        ;;
+    *)
+        # Keep the verified engine's diagnostics for unknown commands.
+        need_engine
+        exec "$engine_bin" "$@"
+        ;;
+esac
