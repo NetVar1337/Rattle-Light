@@ -96,12 +96,26 @@ if [ -z "$source_commit" ]; then
     source_commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || printf 'unknown')
 fi
 
+# Record the identity of the compiler artifacts. The light compiler deliberately shares this
+# identity so artifacts are interchangeable, but full and light binaries remain separate.
+compiler_identity=unknown
+if [ -f "$root/rattle/compiler/cli/light/src/source_hash.rt" ]; then
+    compiler_identity=$(grep -oE '[0-9a-f]{16}' "$root/rattle/compiler/cli/light/src/source_hash.rt" | head -1)
+fi
+
 mkdir -p "$output/bin" "$output/lib/rattle-light/$target" "$output/share/doc/rattle-light"
+printf '%s\n' "$compiler_identity" > "$output/SOURCE_COMPILER"
 if [ "$core_only" = yes ]; then
     printf 'core\n' > "$output/ENGINE"
 else
     cp "$compiler" "$output/bin/rattle"
     chmod 755 "$output/bin/rattle"
+    printf '%s\n' "$compiler_identity" > "$output/SOURCE_COMPILER"
+    if [ -n "$light_core" ]; then
+        printf 'core\n' > "$output/ENGINE"
+    else
+        printf 'full\n' > "$output/ENGINE"
+    fi
 fi
 if [ -n "$light_core" ]; then
     [ -f "$light_core" ] && [ -x "$light_core" ] || {
@@ -111,8 +125,15 @@ if [ -n "$light_core" ]; then
     cp "$light_core" "$output/bin/rattle-light-core"
     chmod 755 "$output/bin/rattle-light-core"
 fi
-cp "$script_dir/../bin/rattle-light" "$output/bin/rattle-light"
+cp "$script_dir/../bin/rattle-light" "$output/bin/rattle-light-build"
+chmod 755 "$output/bin/rattle-light-build"
+cp "$script_dir/../bin/rattle-light-ux" "$output/bin/rattle-light"
 chmod 755 "$output/bin/rattle-light"
+cp "$script_dir/install.sh" "$output/install.sh"
+chmod 755 "$output/install.sh"
+mkdir -p "$output/share/rattle-light"
+cp "$script_dir/install.sh" "$output/share/rattle-light/install.sh"
+chmod 755 "$output/share/rattle-light/install.sh"
 cp "$root/LICENSE" "$root/NOTICE" "$output/"
 cp "$root/README.md" "$output/share/doc/rattle-light/RATTLE-LIGHT-README.md"
 cp "$root/light/docs/"*.md "$output/share/doc/rattle-light/"

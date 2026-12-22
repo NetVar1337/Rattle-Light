@@ -155,9 +155,6 @@ assert 'manifest states no proofs' grep -q '"proofs_checked": false' "$work/dist
 )
 assert 'package checksums verify' test $? -eq 0
 
-printf '\n%d passed, %d failed\n' "$pass" "$fail"
-[ "$fail" -eq 0 ]
-
 # Two packages of identical inputs must match byte for byte, including manifests.
 "$root/light/scripts/check-reproducible.sh" \
     --compiler-a "$work/fake-toolchain/bin/rattle" \
@@ -188,3 +185,122 @@ RATTLE_LIGHT_HOME=$work/core-dist "$work/core-dist/bin/rattle-light" build \
     --output "$work/core-dist-app" "$here/fixtures/hello.rt" > "$work/core-app-out" 2> "$work/core-app-err"
 assert 'core-only package defaults to core engine' test -x "$work/core-dist-app"
 assert 'core-only package warns unproved' grep -q 'unproved' "$work/core-app-err"
+
+# Component packaging/install: default set excludes O3/baseline, and can install them on demand.
+work_components="$work/components"
+"$root/light/scripts/components.sh" \
+    --dist "$work/core-dist" \
+    --output "$work_components" > "$work/components-out" 2> "$work/components-err"
+assert 'component manifest has defaults' grep -q $'^stdlib-o3\t' "$work_components/components.tsv"
+assert 'component archive has no duplicate entries' test "$(for archive in "$work_components"/*.tar.gz; do tar -tzf "$archive" | sort | uniq -d | wc -l; done | awk '{s+=$1} END {print s+0}')" -eq 0
+rm -rf "$work/installed"
+"$root/light/scripts/install.sh" \
+    --manifest "$work_components/components.tsv" \
+    --prefix "$work/installed" > "$work/install-out" 2> "$work/install-err"
+assert 'component install succeeds' test -x "$work/installed/bin/rattle-light"
+assert 'component install records engine' grep -qx 'core' "$work/installed/ENGINE"
+assert 'component install includes light compiler' test -x "$work/installed/bin/rattle-light-build"
+assert 'component install includes UX wrapper' test -x "$work/installed/bin/rattle-light"
+assert 'component install includes manifest' test -f "$work/installed/components.tsv"
+assert 'component default excludes O3 objects' test ! -e "$work/installed/lib/rattle-light/x86_64-linux/core.rtb"
+"$root/light/scripts/install.sh" \
+    --manifest "$work_components/components.tsv" \
+    --prefix "$work/installed" \
+    --components stdlib-o3 > "$work/install-o3-out" 2> "$work/install-o3-err"
+assert 'on-demand O3 component installs' test -f "$work/installed/lib/rattle-light/x86_64-linux/core.rtb"
+
+# JSON diagnostics.
+RATTLE_LIGHT_HOME=$work/core-dist "$work/core-dist/bin/rattle-light-build" doctor --json > "$work/doctor.json" 2> "$work/doctor-json.err"
+assert 'doctor JSON reports ok' grep -q '"ok":true' "$work/doctor.json"
+assert 'doctor JSON lists checks' grep -q '"checks":\[' "$work/doctor.json"
+RATTLE_LIGHT_HOME=$work/core-dist "$work/core-dist/bin/rattle-light-build" build --json \
+    --output "$work/json-app" "$here/fixtures/hello.rt" > "$work/build.json" 2> "$work/build-json.err"
+assert 'build JSON reports success' grep -q '"ok":true' "$work/build.json"
+assert 'build JSON says unproved' grep -q '"proved":false' "$work/build.json"
+assert 'build JSON records engine' grep -q '"engine":"core"' "$work/build.json"
+
+# Watch mode requires a real compiler, because it must stay resident. Use the repository's built
+# light compiler when available; otherwise skip with a clear note rather than testing the fake.
+real_light=${RATTLE_LIGHT_TEST_LIGHT:-$root/rattle/bazel-bin/compiler/cli/rattle/rattle_light_core}
+real_stdlib=${RATTLE_LIGHT_TEST_STDLIB:-$work/stdlib}
+if [ -x "$real_light" ] && [ -f "$real_stdlib/std.rti" ]; then
+    watch_home=$work/watch-home
+    mkdir -p "$watch_home/bin" "$watch_home/lib/rattle-light/x86_64-linux"
+    cp "$root/light/bin/rattle-light" "$work/core-dist/bin/rattle-light-build" "$watch_home/bin/"
+    cp "$real_light" "$watch_home/bin/rattle-light-core"
+    cp "$real_stdlib/"* "$watch_home/lib/rattle-light/x86_64-linux/"
+    cp "$work/core-dist/ENGINE" "$work/core-dist/VERSION" "$watch_home/"
+    RATTLE_LIGHT_HOME=$watch_home RATTLE_LIGHT_LIB=$real_stdlib timeout -s INT 3 \
+        "$watch_home/bin/rattle-light-build" watch \
+        --output "$work/watched-app" "$here/fixtures/hello.rt" > "$work/watch-out" 2> "$work/watch-err" || watch_status=$?
+    assert 'watch builds executable' test -x "$work/watched-app"
+    assert 'watch reports a successful build' grep -q '^ok' "$work/watch-out"
+else
+    printf 'ok %d - watch skipped (no real light compiler or stdlib)\n' "$((pass + 1))"
+    pass=$((pass + 1))
+fi
+
+# Update path: checksum-verified component reinstall into an installed prefix.
+rm -rf "$work/update-prefix"
+mkdir -p "$work/update-prefix"
+cp -a "$work/core-dist/." "$work/update-prefix/"
+cp "$work_components/components.tsv" "$work/update-prefix/components.tsv"
+RATTLE_LIGHT_HOME=$work/update-prefix "$work/update-prefix/bin/rattle-light" update \
+    --base-url "file://$work_components" > "$work/update-out" 2> "$work/update-err"
+assert 'update reinstalls default components' grep -q 'updated ' "$work/update-out"
+assert 'update records components' grep -q 'stdlib-dev' "$work/update-prefix/.components"
+
+# Release archives: deterministic, checksummed, and containing provenance/SBOM.
+rm -rf "$work/release-a" "$work/release-b"
+"$root/light/scripts/release.sh" --dist "$work/core-dist" --output "$work/release-a" \
+    --version 0.0.0-test --source-commit 0123456789abcdef > "$work/release-a.log" 2> "$work/release-a.err"
+"$root/light/scripts/release.sh" --dist "$work/core-dist" --output "$work/release-b" \
+    --version 0.0.0-test --source-commit 0123456789abcdef > "$work/release-b.log" 2> "$work/release-b.err"
+assert 'release emits checksums' test -f "$work/release-a/SHA256SUMS"
+assert 'release emits SBOM' grep -q 'CycloneDX' "$work/release-a/sbom.cdx.json"
+assert 'release records compiler identity' grep -q '03aff1c1eb7e3003' "$work/release-a/release-manifest.json"
+assert 'release is deterministic' diff -r "$work/release-a" "$work/release-b" > /dev/null
+(
+    cd "$work/release-a" && sha256sum -c SHA256SUMS > /dev/null 2>&1
+)
+assert 'release checksums verify' test $? -eq 0
+
+
+# Installer rejects unsafe archives even when the manifest checksum matches.
+sec=$work/security
+mkdir -p "$sec/src/bin" "$sec/prefix"
+printf 'evil\n' > "$sec/src/bin/evil"
+(
+    cd "$sec/src"
+    tar -czf "$sec/traverse.tar.gz" --transform='s|bin|../../escape|' bin/evil 2>/dev/null
+)
+cat > "$sec/components.tsv" <<MANIFEST
+evil	traverse.tar.gz	$(sha256sum "$sec/traverse.tar.gz" | awk '{print $1}')	100	yes	evil
+MANIFEST
+"$root/light/scripts/install.sh" --manifest "$sec/components.tsv" --prefix "$sec/prefix" \
+    > "$sec/traverse.out" 2> "$sec/traverse.err" && traverse_status=$? || traverse_status=$?
+assert 'installer rejects path traversal' test "$traverse_status" -ne 0
+assert 'installer reports path traversal' grep -q 'unsafe archive path' "$sec/traverse.err"
+
+ln -s /etc/passwd "$sec/src/bin/link"
+(cd "$sec/src" && tar -czf "$sec/link.tar.gz" bin/link)
+cat > "$sec/components.tsv" <<MANIFEST
+evil	link.tar.gz	$(sha256sum "$sec/link.tar.gz" | awk '{print $1}')	100	yes	evil
+MANIFEST
+"$root/light/scripts/install.sh" --manifest "$sec/components.tsv" --prefix "$sec/prefix" \
+    > "$sec/link.out" 2> "$sec/link.err" && link_status=$? || link_status=$?
+assert 'installer rejects links' test "$link_status" -ne 0
+assert 'installer reports links' grep -q 'links or special files' "$sec/link.err"
+
+mkdir -p "$sec/good/bin"
+printf 'ok\n' > "$sec/good/bin/x"
+(cd "$sec/good" && tar -czf "$sec/good.tar.gz" bin/x)
+cat > "$sec/components.tsv" <<MANIFEST
+good	good.tar.gz	0000000000000000000000000000000000000000000000000000000000000000	100	yes	good
+MANIFEST
+"$root/light/scripts/install.sh" --manifest "$sec/components.tsv" --prefix "$sec/prefix" \
+    > "$sec/checksum.out" 2> "$sec/checksum.err" && checksum_status=$? || checksum_status=$?
+assert 'installer rejects checksum mismatch' test "$checksum_status" -ne 0
+assert 'installer reports checksum mismatch' grep -q 'checksum mismatch' "$sec/checksum.err"
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]

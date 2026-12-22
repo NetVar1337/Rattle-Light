@@ -1,0 +1,21 @@
+# Copyright 2026 NetVar1337
+# SPDX-License-Identifier: Apache-2.0
+
+"""The `cli` crate with a lightweight dependency closure.
+
+Source files are symlinks to ../src, so there is one implementation. `source_hash.rt` is local:
+it records the full compiler's identity at this pinned revision, so full and light artifacts remain
+interchangeable, but the light build never analyzes AnTT, the prover, or their proof modules.
+"""
+
+load("//bazel:rules.bzl", "rattle_library")
+load("//compiler/cli:defs.bzl", "CLI_COMMON_DEPS")
+
+rattle_library(
+    name = "cli",
+    proves_on_build = False,
+    const_eval = True,
+    logic = "//compiler:backend_logic",
+    threads = 8,
+    deps = CLI_COMMON_DEPS,
+)

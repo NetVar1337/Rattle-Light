@@ -3,6 +3,8 @@
 
 load("//bazel:rules.bzl", "rattle_library")
 
+exports_files(["quote.sh"])
+
 genrule(
     name = "source",
     srcs = ["//compiler/cli:source_hash"],
