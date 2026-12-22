@@ -155,9 +155,6 @@ assert 'manifest states no proofs' grep -q '"proofs_checked": false' "$work/dist
 )
 assert 'package checksums verify' test $? -eq 0
 
-printf '\n%d passed, %d failed\n' "$pass" "$fail"
-[ "$fail" -eq 0 ]
-
 # Two packages of identical inputs must match byte for byte, including manifests.
 "$root/light/scripts/check-reproducible.sh" \
     --compiler-a "$work/fake-toolchain/bin/rattle" \
@@ -268,7 +265,42 @@ assert 'release is deterministic' diff -r "$work/release-a" "$work/release-b" > 
 )
 assert 'release checksums verify' test $? -eq 0
 
-printf '
-%d passed, %d failed
-' "$pass" "$fail"
+
+# Installer rejects unsafe archives even when the manifest checksum matches.
+sec=$work/security
+mkdir -p "$sec/src/bin" "$sec/prefix"
+printf 'evil\n' > "$sec/src/bin/evil"
+(
+    cd "$sec/src"
+    tar -czf "$sec/traverse.tar.gz" --transform='s|bin|../../escape|' bin/evil 2>/dev/null
+)
+cat > "$sec/components.tsv" <<MANIFEST
+evil	traverse.tar.gz	$(sha256sum "$sec/traverse.tar.gz" | awk '{print $1}')	100	yes	evil
+MANIFEST
+"$root/light/scripts/install.sh" --manifest "$sec/components.tsv" --prefix "$sec/prefix" \
+    > "$sec/traverse.out" 2> "$sec/traverse.err" && traverse_status=$? || traverse_status=$?
+assert 'installer rejects path traversal' test "$traverse_status" -ne 0
+assert 'installer reports path traversal' grep -q 'unsafe archive path' "$sec/traverse.err"
+
+ln -s /etc/passwd "$sec/src/bin/link"
+(cd "$sec/src" && tar -czf "$sec/link.tar.gz" bin/link)
+cat > "$sec/components.tsv" <<MANIFEST
+evil	link.tar.gz	$(sha256sum "$sec/link.tar.gz" | awk '{print $1}')	100	yes	evil
+MANIFEST
+"$root/light/scripts/install.sh" --manifest "$sec/components.tsv" --prefix "$sec/prefix" \
+    > "$sec/link.out" 2> "$sec/link.err" && link_status=$? || link_status=$?
+assert 'installer rejects links' test "$link_status" -ne 0
+assert 'installer reports links' grep -q 'links or special files' "$sec/link.err"
+
+mkdir -p "$sec/good/bin"
+printf 'ok\n' > "$sec/good/bin/x"
+(cd "$sec/good" && tar -czf "$sec/good.tar.gz" bin/x)
+cat > "$sec/components.tsv" <<MANIFEST
+good	good.tar.gz	0000000000000000000000000000000000000000000000000000000000000000	100	yes	good
+MANIFEST
+"$root/light/scripts/install.sh" --manifest "$sec/components.tsv" --prefix "$sec/prefix" \
+    > "$sec/checksum.out" 2> "$sec/checksum.err" && checksum_status=$? || checksum_status=$?
+assert 'installer rejects checksum mismatch' test "$checksum_status" -ne 0
+assert 'installer reports checksum mismatch' grep -q 'checksum mismatch' "$sec/checksum.err"
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
