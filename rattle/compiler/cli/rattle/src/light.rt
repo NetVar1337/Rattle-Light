@@ -1,0 +1,131 @@
+// Copyright 2026 NetVar1337
+// SPDX-License-Identifier: Apache-2.0
+
+//! The lightweight Rattle compiler: Rattle's frontend, build driver, linker, and all three code
+//! generators, without the prover, AnTT, or logic steps. Const evaluation stays, so it can compile
+//! ordinary programs and their statics.
+//!
+//! It builds ordinary Rattle and Rust-dialect crates to x86-64 Linux executables. It checks no proof,
+//! so it cannot issue a verdict and no theorem covers the executables it writes. Use the full `rattle`
+//! toolchain when a program needs contracts, proofs, or a verdict.
+
+#![targets("x86_64-linux")]
+#![total(derives)]
+
+mod bodies;
+mod build;
+mod config;
+mod emit;
+mod foreign;
+mod notes;
+
+use cli::arguments::{Arguments, Step, USAGE};
+use cli::disk;
+use pool::{Pool, Started};
+use std::io::Write;
+use std::process::ExitCode;
+use std::thread::Builder;
+
+/// It can't say when it panics, so it only calls what does.
+#[unconfined]
+fn main() -> ExitCode {
+    start()
+}
+
+#[unconfined]
+fn start() -> ExitCode {
+    // This thread takes a share of the pool's work, so it needs as much stack as a worker has.
+    let thread = Builder::new().stack_size(limits::WORKER_STACK_BYTES).spawn(
+        || cli::finish(run()),
+    );
+
+    match thread {
+        Ok(thread) => thread.join(),
+        Err(_) => cli::finish(Err(String::from("error: can't start a thread"))),
+    }
+}
+
+#[unconfined]
+fn run() -> Result<(), String> {
+    let Ok(words) = std::env::try_args() else {
+        return Err(String::from("error: can't read the arguments as UTF-8"));
+    };
+    let words: Vec<String> = words.skip(1).collect();
+    if asks_for_help(&words) {
+        return print_usage();
+    }
+
+    let arguments = Arguments::parse(&words)?;
+    disk::remove_old_output(arguments.output)?;
+
+    // The other steps run side by side, so they don't assume that they have the machine.
+    let mut threads = 1;
+    if matches!(arguments.step, Step::Build)
+        && let Ok(processors) = std::thread::available_parallelism()
+    {
+        threads = processors.get();
+    }
+    let most = arguments.threads.unwrap_or(threads);
+
+    // Unless it is told, a clean build finds out how many of them it has work for.
+    let may_grow = arguments.threads.is_none() && !arguments.is_incremental;
+    let first = if may_grow {
+        most.min(limits::OPENING_THREADS)
+    } else {
+        most
+    };
+    let started = Started::new();
+    let pool = Pool::noting(first, &started);
+
+    match arguments.step {
+        // The lightweight compiler's purpose: whole-program builds without a prover.
+        Step::Build => {
+            build::build(&arguments, &pool, &started, most)?;
+            pool.end(started);
+            Ok(())
+        }
+        // O3 objects are made from bodies, as in the full compiler.
+        Step::Object if !matches!(arguments.level(), cli::arguments::Level::Baseline) => {
+            bodies::object(&arguments, &pool)
+        }
+        // These are Rattle's ordinary compile steps. They write artifacts for `build` and `link`.
+        Step::Interface
+        | Step::CodegenInterface
+        | Step::Shims
+        | Step::Mir
+        | Step::Object
+        | Step::Imports
+        | Step::Link => cli::compile(&arguments, &pool),
+        Step::Bodies => bodies::bodies(&arguments, &pool),
+        Step::Export => bodies::export(&arguments),
+        Step::TestList => Err(String::from(
+            "error: the lightweight compiler has no test harness; use the full toolchain",
+        )),
+        Step::Logic
+        | Step::Contracts
+        | Step::Theorem
+        | Step::Typing
+        | Step::Verdict
+        | Step::Interpret
+        | Step::Expand => Err(String::from(
+            "error: the lightweight compiler checks no proofs and runs no interpreter; use full `rattle` for this step",
+        )),
+    }
+}
+
+/// A later word may be an option's value.
+#[never_panics]
+fn asks_for_help(words: &[String]) -> bool {
+    words.iter().take(2).any(|word| word.as_str() == "--help")
+}
+
+#[never_panics]
+#[unconfined]
+fn print_usage() -> Result<(), String> {
+    let mut text = String::from(
+        "rattle-light-core: Rattle's compiler without the prover. Every build is unproved.\n\n",
+    );
+    text.push_str(USAGE);
+    let outcome = std::io::stdout().write_all(text.as_bytes());
+    outcome.map_err(|error| format!("error: can't print the usage: {error}"))
+}

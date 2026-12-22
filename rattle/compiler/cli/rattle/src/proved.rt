@@ -13,12 +13,12 @@ ghost { from Rattle.codegen.specs.Program use IsBuiltFrom, code_of };
 ghost { from RattleLemmas.Results use IfOk };
 ghost { from std.List use map };
 
+use crate::emit;
 use crate::ids::Ids;
-use crate::{bodies, config, notes};
-use backend::{Built, Config, Program, Retry};
+use crate::{bodies, config};
+use backend::{Built, Config, Program};
 use cli::arguments::Arguments;
 use cli::{disk, messages, mir_file};
-use codegen::BuildError;
 use object::Rope;
 use pool::Pool;
 use prover::Verdict;
@@ -141,7 +141,8 @@ where
     Ok(built.bytes)
 }
 
-/// Builds the program, and prints the build's notes.
+/// Builds an unproved executable from MIR. Kept here as the full compiler's public entry point;
+/// the implementation is shared with the lightweight compiler in [`emit`].
 #[never_panics]
 #[unconfined]
 pub fn build<level l>(
@@ -155,38 +156,5 @@ where
     logic l
     ensures { IfOk result λ it. Builds program it.bytes }
 {
-    let mut workers = config::workers(arguments, config, pool)?;
-    let built = worded(
-        arguments,
-        backend::build(program, config, &mut workers, pool),
-    )?;
-    if arguments.refuses_fallback {
-        check_optimized(&built.retries)?;
-    }
-
-    notes::of_build(&built, arguments.wants_notes())?;
-    Ok(built)
-}
-
-/// Fails if the build gave up an optimization.
-#[never_panics]
-fn check_optimized(retries: &[Retry]) -> Result<(), String> {
-    let Some(first) = retries.first() else {
-        return Ok(());
-    };
-    let cause = messages::build_error(&first.error, "main");
-    Err(format!("error: the first try failed, and `--no-fallback` allows no other: {cause}"))
-}
-
-#[never_panics]
-pub fn worded<T>(arguments: &Arguments<'_>, outcome: Result<T, BuildError>) -> Result<T, String>
-    ensures { IfOk result λ value. outcome ≡ Ok value }
-{
-    match outcome {
-        Ok(value) => Ok(value),
-        Err(error) => Err(format!(
-            "error: {}",
-            messages::build_error(&error, &format!("{}::main", arguments.crate_name))
-        )),
-    }
+    emit::build(arguments, program, config, pool)
 }

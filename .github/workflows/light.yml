@@ -1,0 +1,69 @@
+name: Rattle-Light fast checks
+
+on:
+  push:
+    branches: [main, feat/**]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  shell:
+    name: Launcher, packaging, and benchmark syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install shell tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+      - name: Shell syntax
+        run: |
+          set -e
+          for file in light/bin/rattle-light light/scripts/*.sh light/bench/*.sh light/tests/*.sh; do
+            bash -n "$file"
+          done
+      - name: ShellCheck
+        run: shellcheck -x light/bin/rattle-light light/scripts/*.sh light/bench/*.sh light/tests/*.sh
+      - name: Offline tests
+        run: light/tests/run.sh
+
+  bazel-loading:
+    name: Bazel target loading
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Bazelisk
+        run: |
+          curl -fsSL -o /tmp/bazel \
+            https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64
+          chmod +x /tmp/bazel
+      - name: Load compiler targets
+        working-directory: rattle
+        run: |
+          /tmp/bazel query '//compiler/cli/rattle:rattle'
+          /tmp/bazel query '//compiler/cli/rattle:rattle_light_core'
+      - name: Analyze lightweight target
+        working-directory: rattle
+        run: /tmp/bazel build --nobuild //compiler/cli/rattle:rattle_light_core
+
+  docs:
+    name: Documentation invariants
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check trust boundary is present
+        run: |
+          set -e
+          grep -q 'unproved' light/bin/rattle-light
+          grep -q 'Every Rattle-Light build is unproved' light/docs/RATTLE-LIGHT.md
+          grep -q 'SOURCE_COMMIT' light/scripts/package.sh
+          grep -q 'rattle_light_core' rattle/compiler/cli/rattle/BUILD.bazel
+      - name: Check no release script contains a private path
+        run: |
+          if grep -RInE '/home/|/Users/|C:\\\\Users' light --exclude-dir=__pycache__; then
+            echo 'absolute user path in light/' >&2
+            exit 1
+          fi

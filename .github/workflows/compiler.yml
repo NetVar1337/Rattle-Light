@@ -1,0 +1,108 @@
+name: Rattle-Light compiler integration
+
+# The full Rattle bootstrap needs a large Linux x86-64 AVX2 machine, hours of CPU time, and substantial
+# disk. It is therefore manual and intended for a self-hosted runner, not GitHub-hosted CI.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: JSON runner label(s), for example ["self-hosted","linux","x64","avx2"]
+        required: true
+        default: '["self-hosted","linux","x64","avx2"]'
+      bootstrap:
+        description: Build the full compiler from source before testing
+        type: boolean
+        default: false
+      full_compiler:
+        description: Existing full compiler path when bootstrap is false
+        required: false
+        default: ''
+      light_core:
+        description: Existing lightweight compiler path, if already built
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    runs-on: ${{ fromJSON(inputs.runner) }}
+    timeout-minutes: 720
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Bazelisk
+        run: |
+          curl -fsSL -o /tmp/bazel \
+            https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-amd64
+          chmod +x /tmp/bazel
+
+      - name: Check host
+        run: |
+          uname -a
+          grep -qm1 '\bavx2\b' /proc/cpuinfo
+          free -h
+          df -h .
+
+      - name: Bootstrap full compiler
+        if: inputs.bootstrap
+        working-directory: rattle
+        run: ./bootstrap.sh
+
+      - name: Resolve compiler
+        id: compiler
+        run: |
+          set -e
+          if [ -n "${{ inputs.full_compiler }}" ]; then
+            compiler='${{ inputs.full_compiler }}'
+          else
+            compiler="$GITHUB_WORKSPACE/rattle/build/rattle"
+          fi
+          [ -x "$compiler" ]
+          echo "path=$compiler" >> "$GITHUB_OUTPUT"
+
+      - name: Build lightweight compiler
+        id: light
+        run: |
+          set -e
+          if [ -n "${{ inputs.light_core }}" ]; then
+            core='${{ inputs.light_core }}'
+          else
+            core="$RUNNER_TEMP/rattle-light-core"
+            light/scripts/build-light-compiler.sh \
+              --compiler '${{ steps.compiler.outputs.path }}' \
+              --bazel /tmp/bazel \
+              --output "$core"
+          fi
+          [ -x "$core" ]
+          echo "path=$core" >> "$GITHUB_OUTPUT"
+
+      - name: Build stdlib and run end-to-end tests
+        run: |
+          light/tests/end-to-end.sh \
+            --compiler '${{ steps.compiler.outputs.path }}' \
+            --light-core '${{ steps.light.outputs.path }}' \
+            --work "$RUNNER_TEMP/rattle-light-e2e"
+
+      - name: Check reproducibility of identical inputs
+        run: |
+          light/scripts/check-reproducible.sh \
+            --compiler-a '${{ steps.compiler.outputs.path }}' \
+            --compiler-b '${{ steps.compiler.outputs.path }}' \
+            --library-a "$RUNNER_TEMP/rattle-light-e2e/stdlib" \
+            --library-b "$RUNNER_TEMP/rattle-light-e2e/stdlib" \
+            --light-core-a '${{ steps.light.outputs.path }}' \
+            --light-core-b '${{ steps.light.outputs.path }}' \
+            --work "$RUNNER_TEMP/rattle-light-repro"
+
+      - name: Upload distribution and test logs
+        uses: actions/upload-artifact@v4
+        with:
+          name: rattle-light-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/rattle-light-e2e/dist
+            ${{ runner.temp }}/rattle-light-e2e/*.log
+          if-no-files-found: error
+          retention-days: 14

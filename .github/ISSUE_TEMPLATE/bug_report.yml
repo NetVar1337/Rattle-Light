@@ -1,0 +1,58 @@
+name: Bug report
+description: A reproducible Rattle-Light launcher, packaging, or compiler integration problem
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Rattle-Light builds are unproved. Do not report a wrong program result as a proof failure unless
+        you have reproduced it with full Rattle's proof pipeline. Never include secrets or untrusted target data.
+  - type: input
+    id: version
+    attributes:
+      label: Rattle-Light version and source commit
+      placeholder: 0.1.0-dev, 3237c1496...
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Engine
+      options: [full, core, not sure]
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS/kernel, CPU, memory, compiler identity, distribution source
+      placeholder: Ubuntu 26.04, x86-64 AVX2, 16 GiB, ...
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Minimal reproduction
+      description: Exact commands and source. Smallest possible case.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include stdout, stderr, and exit status.
+    validations:
+      required: true
+  - type: checkboxes
+    id: boundary
+    attributes:
+      label: Trust boundary
+      options:
+        - label: I understand this build checks no proofs.
+          required: true
