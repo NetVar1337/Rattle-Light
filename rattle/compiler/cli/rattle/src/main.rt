@@ -13,6 +13,7 @@ mod axioms;
 mod bodies;
 mod build;
 mod config;
+mod emit;
 mod expand;
 mod foreign;
 mod hosted;

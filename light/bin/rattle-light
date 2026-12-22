@@ -1,0 +1,411 @@
+#!/usr/bin/env bash
+# Copyright 2026 NetVar1337
+# SPDX-License-Identifier: Apache-2.0
+#
+# Rattle-Light: the short path from Rattle source to a native executable.
+#
+# This launcher drives Rattle's real compiler and prebuilt standard library. It never checks
+# proofs. The compiler core is Rattle's own; this file only locates artifacts and manages output.
+
+set -uo pipefail
+
+VERSION="0.1.0-dev"
+TARGET_DEFAULT="x86_64-linux"
+PROGRAM=${0##*/}
+
+usage() {
+    cat <<'EOF'
+Rattle-Light — fast, lightweight Rattle compilation (no proofs)
+
+Usage:
+  rattle-light build [OPTION]... SOURCE
+  rattle-light run [OPTION]... SOURCE [-- PROGRAM_ARGUMENT...]
+  rattle-light doctor
+  rattle-light version
+  rattle-light help
+
+Build options:
+  -o, --output FILE       output executable (default: source name without .rt/.rs)
+      --crate-name NAME   crate name (default: output file name)
+      --release, -O3      optimize the program's own code
+      --baseline          use the baseline code generator
+      --no-std            link only core
+      --threads N         compiler worker threads (default: available parallelism)
+      --target TARGET     artifact target (default: x86_64-linux)
+      --engine ENGINE     compiler engine: full or core (default: package ENGINE or full)
+      --print-command     print the compiler invocation without running it
+  -h, --help              show this help
+
+Environment:
+  RATTLE_LIGHT_HOME       distribution root, instead of the launcher's own tree
+  RATTLE_LIGHT_TARGET     default target
+  RATTLE_LIGHT_ENGINE     full or core
+  RATTLE_LIGHT_COMPILER   compiler executable for the full engine
+  RATTLE_LIGHT_CORE       compiler executable for the core engine
+  RATTLE_LIGHT_LIB        standard-library artifact directory
+
+Every build is unproved. It provides no memory-safety, correctness, or security guarantee.
+EOF
+}
+
+die() {
+    printf '%s: error: %s\n' "$PROGRAM" "$*" >&2
+    exit 1
+}
+
+note() {
+    printf '%s: %s\n' "$PROGRAM" "$*" >&2
+}
+
+# Resolve symlinks so an installed launcher can live on PATH.
+self=$0
+while [ -L "$self" ]; do
+    link=$(readlink "$self") || die "cannot read link $self"
+    case $link in
+        /*) self=$link ;;
+        *) self=$(dirname "$self")/$link ;;
+    esac
+done
+script_dir=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd -P) || die "cannot locate launcher"
+home=${RATTLE_LIGHT_HOME:-$(CDPATH= cd -- "$script_dir/.." && pwd -P)}
+target=${RATTLE_LIGHT_TARGET:-$TARGET_DEFAULT}
+if [ -n "${RATTLE_LIGHT_ENGINE:-}" ]; then
+    engine=$RATTLE_LIGHT_ENGINE
+elif [ -f "$home/ENGINE" ]; then
+    engine=$(cat "$home/ENGINE")
+else
+    engine=full
+fi
+if [ -f "$home/VERSION" ]; then
+    VERSION=$(cat "$home/VERSION")
+fi
+
+lib_dir() {
+    if [ -n "${RATTLE_LIGHT_LIB:-}" ]; then
+        printf '%s\n' "$RATTLE_LIGHT_LIB"
+    else
+        printf '%s/lib/rattle-light/%s\n' "$home" "$target"
+    fi
+}
+
+compiler_path() {
+    case $engine in
+        full)
+            if [ -n "${RATTLE_LIGHT_COMPILER:-}" ]; then
+                printf '%s\n' "$RATTLE_LIGHT_COMPILER"
+            else
+                printf '%s/bin/rattle\n' "$home"
+            fi
+            ;;
+        core)
+            if [ -n "${RATTLE_LIGHT_CORE:-}" ]; then
+                printf '%s\n' "$RATTLE_LIGHT_CORE"
+            else
+                printf '%s/bin/rattle-light-core\n' "$home"
+            fi
+            ;;
+        *)
+            die "unknown engine '$engine' (expected full or core)"
+            ;;
+    esac
+}
+
+check_target() {
+    [ "$target" = "$TARGET_DEFAULT" ] || die "target '$target' is not in this build (available: $TARGET_DEFAULT)"
+}
+
+check_artifacts() {
+    compiler=$(compiler_path)
+    libdir=$(lib_dir)
+    [ -f "$compiler" ] && [ -x "$compiler" ] || die "compiler not found or not executable: $compiler"
+    [ -d "$libdir" ] || die "standard library not found: $libdir"
+    for artifact in core.rti core.rtc; do
+        [ -f "$libdir/$artifact" ] || die "missing standard-library artifact: $libdir/$artifact"
+    done
+    local crates=(core)
+    if [ "$use_std" = yes ]; then
+        crates+=(os access heap global alloc std)
+    fi
+    # `build` reads artifacts beside each prebuilt .rti. The required set depends on the level.
+    for crate in "${crates[@]}"; do
+        for artifact in "$crate.rti" "$crate.rtc"; do
+            [ -f "$libdir/$artifact" ] || die "missing standard-library artifact: $libdir/$artifact"
+        done
+        case " ${level[*]} " in
+                *" --baseline "*)
+                    [ -f "$libdir/$crate.rto" ] || die "missing $libdir/$crate.rto for a --baseline build"
+                    ;;
+                *" -O3 "*)
+                    [ -f "$libdir/$crate.rtb" ] || die "missing $libdir/$crate.rtb for an O3 build"
+                    ;;
+                *)
+                    [ -f "$libdir/$crate.rts" ] || die "missing $libdir/$crate.rts for a dev build"
+                    [ -f "$libdir/$crate.rtg" ] || die "missing $libdir/$crate.rtg for a dev build"
+                    ;;
+        esac
+    done
+}
+
+check_cpu() {
+    [ -r /proc/cpuinfo ] || return 0
+    if ! grep -qm1 '\bavx2\b' /proc/cpuinfo; then
+        die "this build requires an x86-64 CPU with AVX2"
+    fi
+}
+
+absolute_output() {
+    case $1 in
+        /*) printf '%s\n' "$1" ;;
+        *) printf '%s/%s\n' "$PWD" "$1" ;;
+    esac
+}
+
+build() {
+    local source=
+    local output=
+    local crate_name=
+    local level=()
+    local use_std=yes
+    local threads=
+    local print_command=no
+
+    while [ $# -gt 0 ]; do
+        case $1 in
+            -h|--help)
+                usage
+                return 0
+                ;;
+            -o|--output)
+                [ $# -ge 2 ] || die "$1 needs a file"
+                output=$2
+                shift 2
+                ;;
+            --crate-name)
+                [ $# -ge 2 ] || die "$1 needs a name"
+                crate_name=$2
+                shift 2
+                ;;
+            --release|-O3)
+                level=(-O3)
+                shift
+                ;;
+            --baseline)
+                level=(--baseline)
+                shift
+                ;;
+            --no-std)
+                use_std=no
+                shift
+                ;;
+            --threads)
+                [ $# -ge 2 ] || die "$1 needs a count"
+                case $2 in
+                    ''|*[!0-9]*|0) die "invalid thread count: $2" ;;
+                esac
+                threads=$2
+                shift 2
+                ;;
+            --target)
+                [ $# -ge 2 ] || die "$1 needs a target"
+                target=$2
+                shift 2
+                ;;
+            --engine)
+                [ $# -ge 2 ] || die "$1 needs an engine"
+                engine=$2
+                shift 2
+                ;;
+            --print-command)
+                print_command=yes
+                shift
+                ;;
+            --)
+                shift
+                break
+                ;;
+            -*)
+                die "unknown build option: $1"
+                ;;
+            *)
+                [ -z "$source" ] || die "only one SOURCE is accepted (got '$source' and '$1')"
+                source=$1
+                shift
+                ;;
+        esac
+    done
+    [ -n "$source" ] || die "build needs a SOURCE (.rt or .rs)"
+    [ -f "$source" ] || die "source not found: $source"
+    case $source in
+        *.rt|*.rs) ;;
+        *) die "source must end in .rt or .rs: $source" ;;
+    esac
+
+    check_target
+    if [ -z "$output" ]; then
+        output=${source##*/}
+        output=${output%.*}
+    fi
+    output=$(absolute_output "$output")
+    if [ -z "$crate_name" ]; then
+        crate_name=${output##*/}
+        # Output files conventionally use dashes; Rattle crate names are identifiers. Keep the
+        # mapping deterministic and leave explicit --crate-name under the caller's control.
+        crate_name=$(printf '%s' "$crate_name" | tr '-' '_' | tr -c 'A-Za-z0-9_' '_')
+        case $crate_name in
+            [0-9]*) crate_name=_$crate_name ;;
+        esac
+    fi
+    case $crate_name in
+        [A-Za-z_]*)
+            case $crate_name in
+                *[!A-Za-z0-9_]*) die "invalid crate name: $crate_name" ;;
+            esac
+            ;;
+        *) die "invalid crate name: $crate_name" ;;
+    esac
+
+    check_artifacts
+    compiler=$(compiler_path)
+    libdir=$(lib_dir)
+    local args=("$compiler" build --unproved --crate-name "$crate_name" --output "$output")
+    if [ -n "$threads" ]; then
+        args+=(--threads "$threads")
+    fi
+    args+=("${level[@]}")
+    if [ "$use_std" = yes ]; then
+        args+=(--library-crates core,os,access,heap,global,alloc,std)
+        args+=("core=$libdir/core.rti")
+        local crate
+        for crate in os access heap global alloc std; do
+            args+=("$crate=$libdir/$crate.rti")
+        done
+        args+=("$crate_name=$source,core,os,access,heap,global,alloc,std")
+    else
+        args+=(--library-crates core)
+        args+=("core=$libdir/core.rti" "$crate_name=$source,core")
+    fi
+
+    if [ "$print_command" = yes ]; then
+        printf '%q ' "${args[@]}"
+        printf '\n'
+        return 0
+    fi
+
+    check_cpu
+    # The compiler refuses to overwrite a file it did not write. Build beside the destination,
+    # then atomically install the completed executable.
+    local destination_dir temp
+    destination_dir=$(dirname "$output")
+    [ -d "$destination_dir" ] || die "output directory does not exist: $destination_dir"
+    temp=$(mktemp "$destination_dir/.rattle-light.XXXXXXXX") || die "cannot create temporary output in $destination_dir"
+    rm -f "$temp"
+    args=("${args[@]/"$output"/"$temp"}")
+    local status=0
+    "${args[@]}" || status=$?
+    if [ $status -ne 0 ]; then
+        rm -f "$temp"
+        return $status
+    fi
+    [ -f "$temp" ] || { rm -f "$temp"; die "compiler reported success but wrote no executable"; }
+    chmod 755 "$temp"
+    mv -f "$temp" "$output" || { rm -f "$temp"; die "cannot install executable at $output"; }
+    note "built $output (unproved)"
+}
+
+doctor() {
+    local failed=0
+    printf 'Rattle-Light %s\n' "$VERSION"
+    printf '  home:   %s\n' "$home"
+    printf '  target: %s\n' "$target"
+    printf '  engine: %s\n' "$engine"
+
+    case $(uname -s) in
+        Linux) printf '  [ok] Linux\n' ;;
+        *) printf '  [FAIL] operating system: %s (need Linux)\n' "$(uname -s)"; failed=1 ;;
+    esac
+    case $(uname -m) in
+        x86_64|amd64) printf '  [ok] x86-64\n' ;;
+        *) printf '  [FAIL] architecture: %s (need x86-64)\n' "$(uname -m)"; failed=1 ;;
+    esac
+    if [ -r /proc/cpuinfo ] && grep -qm1 '\bavx2\b' /proc/cpuinfo; then
+        printf '  [ok] AVX2\n'
+    else
+        printf '  [FAIL] AVX2 not detected\n'
+        failed=1
+    fi
+
+    local compiler libdir
+    compiler=$(compiler_path)
+    libdir=$(lib_dir)
+    if [ -x "$compiler" ]; then
+        printf '  [ok] compiler: %s\n' "$compiler"
+    else
+        printf '  [FAIL] compiler not executable: %s\n' "$compiler"
+        failed=1
+    fi
+    if [ -d "$libdir" ]; then
+        printf '  [ok] library: %s\n' "$libdir"
+    else
+        printf '  [FAIL] library directory missing: %s\n' "$libdir"
+        failed=1
+    fi
+    local crate artifact missing=0
+    for crate in core os access heap global alloc std; do
+        for artifact in rti rtc; do
+            if [ ! -f "$libdir/$crate.$artifact" ]; then
+                printf '  [FAIL] missing %s.%s\n' "$crate" "$artifact"
+                missing=1
+            fi
+        done
+    done
+    [ $missing -eq 0 ] && printf '  [ok] standard-library interfaces\n'
+    failed=$((failed | missing))
+    if [ -f "$home/SOURCE_COMMIT" ]; then
+        printf '  [ok] source commit: %s\n' "$(cat "$home/SOURCE_COMMIT")"
+    else
+        printf '  [warn] no SOURCE_COMMIT file\n'
+    fi
+    printf '  [info] all builds are unproved; no proof is checked\n'
+    return "$failed"
+}
+
+case ${1:-} in
+    build)
+        shift
+        build "$@"
+        ;;
+    run)
+        shift
+        build_args=()
+        program_args=()
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --) shift; program_args=("$@"); break ;;
+                *) build_args+=("$1"); shift ;;
+            esac
+        done
+        tmp_output=$(mktemp "${TMPDIR:-/tmp}/rattle-light-run.XXXXXXXX") || die "cannot create temporary output"
+        rm -f "$tmp_output"
+        trap 'rm -f "$tmp_output"' EXIT HUP INT TERM
+        build --output "$tmp_output" "${build_args[@]}"
+        status=$?
+        if [ $status -ne 0 ]; then
+            exit $status
+        fi
+        "$tmp_output" "${program_args[@]}"
+        ;;
+    doctor)
+        shift
+        [ $# -eq 0 ] || die "doctor takes no arguments"
+        doctor
+        ;;
+    version|--version)
+        printf 'rattle-light %s\n' "$VERSION"
+        ;;
+    help|--help|-h|'')
+        usage
+        ;;
+    *)
+        die "unknown command: $1 (try 'rattle-light help')"
+        ;;
+esac

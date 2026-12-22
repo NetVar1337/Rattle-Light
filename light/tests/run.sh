@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# Copyright 2026 NetVar1337
+# SPDX-License-Identifier: Apache-2.0
+#
+# Fast tests for the launcher and packaging. A fake compiler records arguments and copies a real ELF
+# test binary, so these tests need neither Bazel nor the actual Rattle toolchain.
+
+set -uo pipefail
+
+here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+root=$(CDPATH= cd -- "$here/../.." && pwd -P)
+work=$(mktemp -d "${TMPDIR:-/tmp}/rattle-light-test.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT HUP INT TERM
+
+pass=0
+fail=0
+ok() {
+    pass=$((pass + 1))
+    printf 'ok %d - %s\n' "$pass" "$1"
+}
+not_ok() {
+    fail=$((fail + 1))
+    printf 'not ok %d - %s\n' "$((pass + fail))" "$1" >&2
+}
+assert() {
+    local description=$1
+    shift
+    if "$@"; then ok "$description"; else not_ok "$description"; fi
+}
+
+# A fake compiler copies $FAKE_OUTPUT to the path given after --output. Real ELF binaries are used
+# so the launcher's atomic install and run paths are exercised exactly as they are for users.
+mkdir -p "$work/fake-toolchain/bin" "$work/fake-toolchain/lib"
+cat > "$work/fake-toolchain/bin/rattle" <<'SH'
+#!/usr/bin/env bash
+set -uo pipefail
+printf '%s\n' "$@" > "$RATTLE_TEST_ARGS"
+while [ $# -gt 0 ]; do
+    if [ "$1" = --output ]; then
+        cp "$FAKE_OUTPUT" "$2" || exit 1
+        chmod +x "$2" || exit 1
+        exit 0
+    fi
+    shift
+done
+exit 2
+SH
+chmod +x "$work/fake-toolchain/bin/rattle"
+cp "$work/fake-toolchain/bin/rattle" "$work/fake-toolchain/bin/rattle-light-core"
+
+for crate in core os access heap global alloc std; do
+    printf 'fake %s interface\n' "$crate" > "$work/fake-toolchain/lib/$crate.rti"
+    printf 'fake %s codegen interface\n' "$crate" > "$work/fake-toolchain/lib/$crate.rtc"
+    printf 'fake %s object\n' "$crate" > "$work/fake-toolchain/lib/$crate.rts"
+    printf 'fake %s export\n' "$crate" > "$work/fake-toolchain/lib/$crate.rtg"
+    printf 'fake %s bodies\n' "$crate" > "$work/fake-toolchain/lib/$crate.rtb"
+    printf 'fake %s baseline\n' "$crate" > "$work/fake-toolchain/lib/$crate.rto"
+done
+
+cat > "$work/hello.c" <<'C'
+#include <stdio.h>
+int main(void) { puts("fake-rattle-output"); return 0; }
+C
+cat > "$work/args.c" <<'C'
+#include <stdio.h>
+int main(int argc, char **argv) {
+    printf("args");
+    for (int i = 1; i < argc; i++) printf(":%s", argv[i]);
+    puts("");
+    return 0;
+}
+C
+cc -Os -o "$work/fake-hello" "$work/hello.c"
+cc -Os -o "$work/fake-args" "$work/args.c"
+
+export RATTLE_TEST_ARGS=$work/args
+export FAKE_OUTPUT=$work/fake-hello
+export RATTLE_LIGHT_HOME=$work/fake-toolchain
+export RATTLE_LIGHT_LIB=$work/fake-toolchain/lib
+launcher=$root/light/bin/rattle-light
+
+"$launcher" version > "$work/out" 2>&1
+assert 'version works without artifacts' grep -q '^rattle-light ' "$work/out"
+"$launcher" --help > "$work/out" 2>&1
+assert 'help works without artifacts' grep -q 'Usage:' "$work/out"
+
+# Missing library is diagnosed.
+RATTLE_LIGHT_LIB=$work/missing "$launcher" build --print-command "$here/fixtures/hello.rt" > "$work/out" 2> "$work/err"
+assert 'missing library is rejected' grep -q 'standard library not found' "$work/err"
+
+# Normal full std build.
+"$launcher" build --engine full --output "$work/app" "$here/fixtures/hello.rt" > "$work/out" 2> "$work/err"
+assert 'full build succeeds' test -x "$work/app"
+"$work/app" > "$work/app-out" 2>&1
+assert 'built executable runs' grep -qx 'fake-rattle-output' "$work/app-out"
+assert 'uses build step' grep -qx 'build' "$work/args"
+assert 'build is explicitly unproved' grep -qx -- '--unproved' "$work/args"
+assert 'passes core interface' grep -Eq '^core=.*/core\.rti$' "$work/args"
+assert 'passes std interface' grep -Eq '^std=.*/std\.rti$' "$work/args"
+assert 'passes source dependencies' grep -Eq '^[A-Za-z_][A-Za-z0-9_]*=.*/hello\.rt,core,os,access,heap,global,alloc,std$' "$work/args"
+assert 'warns that build is unproved' grep -q 'unproved' "$work/err"
+
+# Core-only and O3 modes.
+"$launcher" build --no-std --release --output "$work/core-app" "$here/fixtures/hello.rt" > "$work/out" 2> "$work/err"
+assert 'core-only build succeeds' test -x "$work/core-app"
+if [ ! -x "$work/core-app" ]; then cat "$work/err" >&2; fi
+assert 'release selects O3' grep -qx -- '-O3' "$work/args"
+assert 'no-std links only core' grep -Eq '^(hello|core_app)=.*/hello\.rt,core$' "$work/args"
+
+# The lightweight engine is a normal compiler invocation too.
+"$launcher" build --engine core --output "$work/core-engine" "$here/fixtures/hello.rt" > "$work/out" 2> "$work/err"
+assert 'lightweight engine builds' test -x "$work/core-engine"
+
+# `run` separates build arguments from program arguments at --.
+export FAKE_OUTPUT=$work/fake-args
+"$launcher" run "$here/fixtures/hello.rt" -- alpha beta > "$work/run-out" 2> "$work/run-err"
+assert 'run forwards program arguments' grep -qx 'args:alpha:beta' "$work/run-out"
+
+# A compiler failure must not be replaced by a "temporary executable missing" error.
+cat > "$work/fake-toolchain/bin/rattle" <<'SH'
+#!/usr/bin/env bash
+echo 'deliberate compiler failure' >&2
+exit 7
+SH
+chmod +x "$work/fake-toolchain/bin/rattle"
+"$launcher" run "$here/fixtures/hello.rt" > "$work/fail-out" 2> "$work/fail-err"
+status=$?
+assert 'run preserves compiler exit status' test $status -eq 7
+assert 'run does not execute a missing temporary file' grep -q 'deliberate compiler failure' "$work/fail-err"
+# Restore the fake compiler for later tests.
+cp "$work/fake-toolchain/bin/rattle-light-core" "$work/fake-toolchain/bin/rattle"
+
+# Doctor fails when artifacts are missing.
+RATTLE_LIGHT_LIB=$work/missing "$launcher" doctor > "$work/doctor-out" 2>&1
+assert 'doctor fails for missing library' grep -Eq '\[FAIL\].*library' "$work/doctor-out"
+
+# Packaging copies every artifact, emits checksums, and records the source commit.
+export FAKE_OUTPUT=$work/fake-hello
+"$root/light/scripts/package.sh" \
+    --compiler "$work/fake-toolchain/bin/rattle" \
+    --light-core "$work/fake-toolchain/bin/rattle-light-core" \
+    --library "$work/fake-toolchain/lib" \
+    --output "$work/dist" \
+    --source-commit 0123456789abcdef \
+    --version 0.0.0-test > "$work/package-out" 2> "$work/package-err"
+package_status=$?
+assert 'package completes' test $package_status -eq 0
+if [ $package_status -ne 0 ]; then cat "$work/package-err" >&2; fi
+assert 'package installs launcher' test -x "$work/dist/bin/rattle-light"
+assert 'package installs light compiler' test -x "$work/dist/bin/rattle-light-core"
+assert 'package records source commit' test "$(cat "$work/dist/SOURCE_COMMIT")" = 0123456789abcdef
+assert 'manifest states no proofs' grep -q '"proofs_checked": false' "$work/dist/manifest.json"
+(
+    cd "$work/dist" && sha256sum -c SHA256SUMS > /dev/null 2>&1
+)
+assert 'package checksums verify' test $? -eq 0
+
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]
+
+# Two packages of identical inputs must match byte for byte, including manifests.
+"$root/light/scripts/check-reproducible.sh" \
+    --compiler-a "$work/fake-toolchain/bin/rattle" \
+    --compiler-b "$work/fake-toolchain/bin/rattle" \
+    --library-a "$work/fake-toolchain/lib" \
+    --library-b "$work/fake-toolchain/lib" \
+    --light-core-a "$work/fake-toolchain/bin/rattle-light-core" \
+    --light-core-b "$work/fake-toolchain/bin/rattle-light-core" \
+    --source-commit 0123456789abcdef \
+    --work "$work/repro" > "$work/repro-out" 2> "$work/repro-err"
+assert 'two identical packages are byte-identical' grep -q '^reproducible: every file matches' "$work/repro-out"
+
+# A core-only package omits the full compiler and defaults to the lightweight engine.
+"$root/light/scripts/package.sh" \
+    --light-core "$work/fake-toolchain/bin/rattle-light-core" \
+    --library "$work/fake-toolchain/lib" \
+    --core-only \
+    --output "$work/core-dist" \
+    --source-commit 0123456789abcdef \
+    --version 0.0.0-test > "$work/core-package-out" 2> "$work/core-package-err"
+assert 'core-only package omits full compiler' test ! -e "$work/core-dist/bin/rattle"
+assert 'core-only package sets default engine' grep -qx 'core' "$work/core-dist/ENGINE"
+(
+    cd "$work/core-dist" && sha256sum -c SHA256SUMS > /dev/null 2>&1
+)
+assert 'core-only package checksums verify' test $? -eq 0
+RATTLE_LIGHT_HOME=$work/core-dist "$work/core-dist/bin/rattle-light" build \
+    --output "$work/core-dist-app" "$here/fixtures/hello.rt" > "$work/core-app-out" 2> "$work/core-app-err"
+assert 'core-only package defaults to core engine' test -x "$work/core-dist-app"
+assert 'core-only package warns unproved' grep -q 'unproved' "$work/core-app-err"

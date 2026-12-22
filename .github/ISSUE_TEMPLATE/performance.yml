@@ -1,0 +1,46 @@
+name: Performance report
+description: A reproducible compiler speed, memory, or output-size measurement
+labels: [performance]
+body:
+  - type: textarea
+    id: claim
+    attributes:
+      label: Claim
+      description: What improved, in one sentence. Don't put an unverified speedup in the title.
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Base and candidate commits
+      placeholder: base 3237c1496; candidate ...
+    validations:
+      required: true
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware and OS
+      description: CPU model, core count, RAM, kernel. Include thermal or VM constraints.
+    validations:
+      required: true
+  - type: textarea
+    id: method
+    attributes:
+      label: Method
+      description: Exact commands, warm/cold state, thread count, CPU pinning, sample count, A/B ordering.
+    validations:
+      required: true
+  - type: textarea
+    id: samples
+    attributes:
+      label: Raw samples
+      description: Attach JSONL/CSV or paste every sample. Include peak RSS if claiming memory.
+    validations:
+      required: true
+  - type: textarea
+    id: correctness
+    attributes:
+      label: Correctness comparison
+      description: How outputs, exit statuses, traps, or binary hashes were compared.
+    validations:
+      required: true

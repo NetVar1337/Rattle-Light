@@ -4,7 +4,7 @@
 //! The steps that write a crate's bodies, and an optimized object from those. Only `link` takes such an
 //! object, so it gets no verdict.
 
-use crate::proved::worded;
+use crate::emit::worded;
 use crate::{config, notes};
 use base::ItemId;
 use cli::arguments::{Arguments, Level};
